@@ -2,13 +2,13 @@
 % Please edit documentation in R/maps.R
 \name{vegTypeMapGenerator}
 \alias{vegTypeMapGenerator}
-\alias{vegTypeMapGenerator.RasterStack}
+\alias{vegTypeMapGenerator.default}
 \alias{vegTypeMapGenerator.data.table}
 \title{Generate vegetation type map}
 \usage{
 vegTypeMapGenerator(x, ...)
 
-\method{vegTypeMapGenerator}{RasterStack}(x, ..., doAssertion = getOption("LandR.doAssertion", TRUE))
+\method{vegTypeMapGenerator}{default}(x, ..., doAssertion = getOption("LandR.assertions", FALSE))
 
 \method{vegTypeMapGenerator}{data.table}(
   x,
@@ -24,7 +24,7 @@ vegTypeMapGenerator(x, ...)
 )
 }
 \arguments{
-\item{x}{Either a \code{cohortData} object or a \code{speciesCover} \code{RasterStack}}
+\item{x}{Either a \code{cohortData} object or a \code{speciesCover} \code{RasterStack}/\code{SpatRaster}}
 
 \item{...}{Additional arguments.}
 
@@ -38,20 +38,17 @@ number that corresponds exactly to \code{pixelGroup} column in \code{cohortData}
 \item{vegLeadingProportion}{Numeric between 0-1, determining the relative biomass
 threshold a species needs to pass to be considered "leading".}
 
-\item{mixedType}{An integer defining whether mixed stands are of any kind of species
-admixture (1), or only when deciduous mixed with conifer (2).
-Defaults to 2.}
+\item{mixedType}{An integer defining whether mixed stands are:
+not differentiated (0), any kind of species admixture (1),
+or deciduous mixed with conifer (2; default).}
 
 \item{sppEquiv}{table with species name equivalencies between the kNN and final naming formats.
 See \code{data("sppEquivalencies_CA", "LandR")}.
-For functions that have \code{mixedType} e.g., \code{vegTypeMapGenerator},
-this only necessary if \code{mixedType == 2}.
-If not provided and \code{mixedType == 2}, will attempt to use
-\code{data("sppEquivalencies_CA", "LandR")}.}
+For functions that have \code{mixedType}, this only necessary if \code{mixedType == 2}.
+If not provided and \code{mixedType == 2}, will attempt to use \code{data("sppEquivalencies_CA", "LandR")}.}
 
 \item{sppEquivCol}{the column name to use from \code{sppEquiv}.
-For functions that have \code{mixedType} e.g., \code{vegTypeMapGenerator},
-Only necessary if \code{mixedType == 2}.
+For functions that have \code{mixedType}, only necessary if \code{mixedType == 2}.
 If not provided and \code{mixedType == 2}, will attempt to use "Boreal".}
 
 \item{colors}{A named vector of colour codes. The names MUST match the names of species
@@ -64,12 +61,15 @@ Generate vegetation type map
 }
 \examples{
 library(data.table)
-library(raster)
-x <- data.table(pixelGroup = rep(1:2, each = 2), B = c(100, 200, 20, 400),
-                speciesCode = rep(c("Pice_Gla", "Popu_Tre"), 2))
-pixelGroupMap <- raster(extent(0,3, 0, 3), res = 1)
+library(terra)
+x <- data.table(
+  pixelGroup = rep(1:2, each = 2), B = c(100, 200, 20, 400),
+  speciesCode = rep(c("Pice_Gla", "Popu_Tre"), 2)
+)
+pixelGroupMap <- rast(ext(0, 3, 0, 3), res = 1)
 pixelGroupMap[] <- sample(1:2, size = 9, replace = TRUE)
 vtm <- vegTypeMapGenerator(x, pixelGroupMap = pixelGroupMap)
+
 }
 \author{
 Eliot McIntire, Ceres Barros, Alex Chubaty

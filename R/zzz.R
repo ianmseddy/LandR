@@ -2,7 +2,7 @@
   ## set options using the approach used by devtools
   opts <- options()
   reproCachePath <- getOption("reproducible.cachePath")
-  opts.LandR <- list( # nolint
+  opts.LandR <- list( #nolint
     LandR.assertions = TRUE,
     LandR.verbose = 1
   )
@@ -12,7 +12,7 @@
   invisible()
 }
 
-#' The \code{LandR} package environment
+#' The `LandR` package environment
 #'
 #' Environment used internally to store internal package objects and methods.
 #'

@@ -21,20 +21,17 @@ vegTypeGenerator(
 \item{vegLeadingProportion}{Numeric between 0-1, determining the relative biomass
 threshold a species needs to pass to be considered "leading".}
 
-\item{mixedType}{An integer defining whether mixed stands are of any kind of species
-admixture (1), or only when deciduous mixed with conifer (2).
-Defaults to 2.}
+\item{mixedType}{An integer defining whether mixed stands are:
+not differentiated (0), any kind of species admixture (1),
+or deciduous mixed with conifer (2; default).}
 
 \item{sppEquiv}{table with species name equivalencies between the kNN and final naming formats.
 See \code{data("sppEquivalencies_CA", "LandR")}.
-For functions that have \code{mixedType} e.g., \code{vegTypeMapGenerator},
-this only necessary if \code{mixedType == 2}.
-If not provided and \code{mixedType == 2}, will attempt to use
-\code{data("sppEquivalencies_CA", "LandR")}.}
+For functions that have \code{mixedType}, this only necessary if \code{mixedType == 2}.
+If not provided and \code{mixedType == 2}, will attempt to use \code{data("sppEquivalencies_CA", "LandR")}.}
 
 \item{sppEquivCol}{the column name to use from \code{sppEquiv}.
-For functions that have \code{mixedType} e.g., \code{vegTypeMapGenerator},
-Only necessary if \code{mixedType == 2}.
+For functions that have \code{mixedType}, only necessary if \code{mixedType == 2}.
 If not provided and \code{mixedType == 2}, will attempt to use "Boreal".}
 
 \item{pixelGroupColName}{Name of the column in \code{pixelGroup} to use.}
@@ -47,12 +44,11 @@ Default: \code{getOption("LandR.assertions", TRUE)}.}
 }
 \value{
 \code{x} with a new column, 'leading', coding the vegetation type
-   of each group defined by \code{pixelGroupColName}
+of each group defined by \code{pixelGroupColName}
 }
 \description{
-This function is a simplification of \code{vegTypeMapGenerator}
-and instead of generating a map, it adds the vegetation type column
-to the \code{cohortData} table.
+This function is a simplification of \code{vegTypeMapGenerator} and instead of generating a map,
+it adds the vegetation type column to the \code{cohortData} table.
 }
 \examples{
 library(data.table)

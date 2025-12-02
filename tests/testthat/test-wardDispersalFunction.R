@@ -1,56 +1,61 @@
 test_that("test Ward dispersal seeding algorithm", {
+  testthat::skip_if_not_installed("googledrive")
+  testthat::skip_if_not_installed("withr")
+
   verbose <- 0
 
   if (FALSE) {
     # devtools::load_all("~/GitHub/LandR")
     outSummary <- list()
   }
-  library(LandR)
-  library(data.table)
-  library(raster)
-  library(quickPlot)
+
+  withr::local_package("data.table")
+  withr::local_package("quickPlot")
+  withr::local_package("SpaDES.tools")
 
   # keep this here for interactive testing with a larger raster
   doLarge <- if (interactive()) FALSE else FALSE
   if (doLarge) {
-    set.seed(1234)
+    withr::local_seed(1234)
     message("Doing LARGE raster test -- should take more than 4 minutes")
-    reducedPixelGroupMap <- raster(
-      xmn = 50, xmx = 50 + 99 * 18000,
-      ymn = 50, ymx = 50 + 99 * 18000,
+    reducedPixelGroupMap <- rast(
+      xmin = 50, xmax = 50 + 99 * 18000,
+      ymin = 50, ymax = 50 + 99 * 18000,
       res = c(250, 250), val = 2
     )
     pgs <- 10000
     proportionRcvCells <- 0.01
     if (FALSE) { # medium sized for interaactive use
-      reducedPixelGroupMap <- raster(
-        xmn = 50, xmx = 50 + 99 * 300,
-        ymn = 50, ymx = 50 + 99 * 300,
+      reducedPixelGroupMap <- rast(
+        xmin = 50, xmax = 50 + 99 * 300,
+        ymin = 50, ymax = 50 + 99 * 300,
         res = c(250, 250), val = 2
       )
       proportionRcvCells <- 0.5
       pgs <- 30
     }
   } else {
-    reducedPixelGroupMap <- raster(
-      xmn = 50, xmx = 50 + 99 * 25,
-      ymn = 50, ymx = 50 + 99 * 25,
-      res = c(100, 100), val = 2
+    reducedPixelGroupMap <- rast(
+      xmin = 50, xmax = 50 + 99 * 25,
+      ymin = 50, ymax = 50 + 99 * 25,
+      resolution = c(100, 100), vals = 2
     )
     pgs <- 30
     proportionRcvCells <- 0.5
   }
 
   reducedPixelGroupMap <- SpaDES.tools::randomPolygons(reducedPixelGroupMap, numTypes = pgs)
-  Sum_of_species <- raster(reducedPixelGroupMap)
-  td <- tempdir()
+  Sum_of_species <- rast(reducedPixelGroupMap)
+  td <- withr::local_tempdir("test_Ward_dispersal")
+  withr::defer({
+    reproducible::clearCache(ask = FALSE)
+  })
   speciesTable <- reproducible::Cache(getSpeciesTable, dPath = td)
   speciesTable <- speciesTable[Area == "BSW"]
   speciesTable[, speciesCode := as.factor(LandisCode)]
   speciesTable[, seeddistance_eff := SeedEffDist]
   speciesTable[, seeddistance_max := SeedMaxDist]
   speciesTable[seeddistance_max > 2000, seeddistance_max := 2000]
-
 
   for (jj in 1:2) {
     species <- data.table::copy(speciesTable)
@@ -72,7 +77,6 @@ test_that("test Ward dispersal seeding algorithm", {
       })
       species <- data.table(species)[, speciesCode := speciesCodes[seq_along(LandisCode)]]
     }
-
 
     successionTimestep <- 10
     seedReceive <- rbindlist(rcvSpByPG, idcol = "pixelGroup")
@@ -101,11 +105,10 @@ test_that("test Ward dispersal seeding algorithm", {
     outputSum <- output[, list(speciesCode = sum(as.integer(speciesCode))), by = pixelName]
     Sum_of_species[outputSum[[pixelName]]] <- outputSum$speciesCode
 
-    # Plotting
-    a <- reducedPixelGroupMap[] %in% seedReceive$pixelGroup
+    ## Plotting
+    a <- as.vector(reducedPixelGroupMap[]) %in% seedReceive$pixelGroup
     sum(a)
 
-    library(SpaDES.tools)
     if (is.factor(seedReceiveFull$speciesCode)) {
       sppNames <- levels(seedReceiveFull$speciesCode)
       sps <- sppNames
@@ -117,19 +120,18 @@ test_that("test Ward dispersal seeding algorithm", {
     }
 
     spsOut <- lapply(sps, function(sp) {
-      ras <- raster(reducedPixelGroupMap)
+      ras <- rast(reducedPixelGroupMap)
       ras3 <- rasterizeReduced(seedReceiveFull[speciesCode == sp], reducedPixelGroupMap, "speciesCode", "pixelGroup")
-      ras[!is.na(ras3[])] <- 1
+      ras[!is.na(as.vector(ras3[]))] <- 1
 
       ras3 <- rasterizeReduced(seedSource[speciesCode == sp], reducedPixelGroupMap, "speciesCode", "pixelGroup")
-      ras[!is.na(ras3[])] <- 2
+      ras[!is.na(as.vector(ras3[]))] <- 2
 
       out <- output[speciesCode == sp]
       ras[out$pixelIndex] <- 3
       levels(ras) <- data.frame(ID = 1:3, c("Receive", "Source", "Successful"))
       ras
     })
-
 
     bigDispersers <- species$speciesCode[which(species$SeedMaxDist == 5000 & species$SeedEffDist == 1000)]
     lapply(spsOut, function(x) table(x[]))
@@ -142,14 +144,17 @@ test_that("test Ward dispersal seeding algorithm", {
     # i <<- i + 1;
 
     expect_true(all(unique(output$speciesCode) %in% unique(seedReceiveFull$speciesCode)))
-    expect_true(all(is.na(Sum_of_species[reducedPixelGroupMap[] > 15]))) # nothing regenerates in the pgs that don't have receive available
 
-    # Test whether each pixelGroup has only the species that could have arrived there
+    ## nothing regenerates in the pgs that don't have receive available
+    expect_true(all(is.na(Sum_of_species[as.vector(reducedPixelGroupMap[]) > 15])))
+
+    ## Test whether each pixelGroup has only the species that could have arrived there
     output[, pixelGroup := reducedPixelGroupMap[pixelIndex]]
     joined <- seedReceiveFull[output, on = "pixelGroup", allow.cartesian = TRUE]
     joinedTest <- joined[, all(i.speciesCode %in% speciesCode), by = "pixelGroup"]
     expect_true(all(joinedTest$V1))
   }
+
   if (!doLarge) {
     env <- new.env()
     env$cellSize <- res(Sum_of_species)[1]
@@ -182,19 +187,19 @@ test_that("test Ward dispersal seeding algorithm", {
       expect_true(all(is.na(joined$pixelIndex[tooFar])))
 
       testDists[[dis]] <- sapply(unique(output$speciesCode), function(spCode) {
-        env$effDist <- unique(joined[speciesCode == spCode]$seeddistance_eff)
-        env$maxDist <- unique(joined[speciesCode == spCode]$seeddistance_max)
-        env$dis <- dis * env$cellSize
+        env$effDist <- unique(joined[speciesCode == spCode][["seeddistance_eff"]])
+        env$maxDist <- unique(joined[speciesCode == spCode][["seeddistance_max"]])
+        env$dist <- dis * env$cellSize
         dispersalProb <- do.call(Ward, as.list(env))
         dispersalProb <- 1 - (1 - dispersalProb)^successionTimestep
         probOfThatNumber <- dbinom(x = NROW(output[speciesCode == spCode]), size = 100, prob = dispersalProb)
       })
     }
     tests <- unlist(testDists)
-    # Fairly conservative test -- the number of tests that fail at p < 0.01 should be about 5% ... really, it should be 1%
+    ## Fairly conservative test -- the number of tests that fail at p < 0.01 should be about 5% ... really, it should be 1%
     expect_true(sum(tests < 0.01) / length(tests) <= 0.1)
 
-    # Where rcv can receive a species, but it doesn't exist in Src
+    ## Where rcv can receive a species, but it doesn't exist in Src
     seedReceive <- data.table(pixelGroup = 3, speciesCode = species$speciesCode[1])
     seedSource <- data.table(pixelGroup = 1, speciesCode = species$speciesCode[2])
     output <- LANDISDisp(
@@ -211,45 +216,54 @@ test_that("test Ward dispersal seeding algorithm", {
 
 test_that("test large files", {
   skip_if_not_installed("googledrive")
+  skip_if_not_installed("withr")
+
+  dp <- withr::local_tempdir("dest_")
 
   if (interactive()) {
     whichTest <- 0 # 0 for full test (slow), 1 (manual interactive) or 2 (medium)
-    dp <- "~/tmp"
+    dp <- switch(Sys.info()[["user"]], emcintir = "~/tmp", dp)
   } else {
     whichTest <- 2
-    dp <- tempdir()
-    googledrive::drive_deauth()
+    # googledrive::drive_deauth()
   }
-  library(reproducible)
-  library(quickPlot)
+
+  withr::local_package("reproducible")
+  withr::local_package("quickPlot")
 
   url1 <- "https://drive.google.com/file/d/1MHA3LeBuPJXRPkPDp33M6iJmNpw7ePZI"
   dtSrc <- prepInputs(
     url = url1,
-    targetFile = "dtSrc.rds",
+    targetFile = "dispersalMarch2021/dtSrc.rds",
     fun = "readRDS",
-    destinationPath = dp, overwrite = TRUE
+    destinationPath = dp,
+    overwrite = TRUE
   )
   dtRcv <- prepInputs(
     url = url1,
-    targetFile = "dtRcv.rds",
+    targetFile = "dispersalMarch2021/dtRcv.rds",
     fun = "readRDS",
     destinationPath = dp
   )
   pixelGroupMap <- prepInputs(
     url = url1,
-    targetFile = "pixelGroupMap.rds",
+    targetFile = "dispersalMarch2021/pixelGroupMap.rds",
     fun = "readRDS",
     destinationPath = dp
   )
   speciesTable <- prepInputs(
     url = url1,
-    targetFile = "speciesTable.rds",
+    targetFile = "dispersalMarch2021/speciesTable.rds",
     fun = "readRDS",
     destinationPath = dp
   )
+
+  if (is(pixelGroupMap, "RasterLayer")) {
+    pixelGroupMap <- terra::rast(pixelGroupMap)
+  }
+
   seed <- 1234
-  set.seed(seed)
+  withr::local_seed(seed)
   dtSrc1 <- data.table::copy(dtSrc)
   dtRcv1 <- data.table::copy(dtRcv)
   sppKeep <- unique(dtRcv1$speciesCode)
@@ -264,7 +278,7 @@ test_that("test large files", {
   if (whichTest == 1) { # 1 is for manual, interactive testing
     both <- dtSrc1[dtRcv1, on = c("speciesCode", "pixelGroup"), nomatch = 0]
 
-    pixelsWithSrcAndRcv <- which(pixelGroupMap[] %in% both$pixelGroup)
+    pixelsWithSrcAndRcv <- which(as.vector(pixelGroupMap[]) %in% both$pixelGroup)
 
     pixelsWithSrcAndRcv <- pixelsWithSrcAndRcv[diff(pixelsWithSrcAndRcv) == 1 &
       c(FALSE, diff(diff(pixelsWithSrcAndRcv) == 1) == 0)]
@@ -272,23 +286,23 @@ test_that("test large files", {
     pixGr <- pixelGroupMap[pix]
     pixGrs <- pixelGroupMap[pix + (-1:1)]
 
-    dtSrc1 <- dtSrc1[pixelGroup %in% pixGr] # Abie_bal
+    dtSrc1 <- dtSrc1[pixelGroup %in% pixGr] ## Abie_bal
     dtRcv2 <- dtRcv1[pixelGroup %in% (pixGrs)]
 
-    # verify
-    rcv <- which(pixelGroupMap[] %in% dtRcv2$pixelGroup)
-    src <- which(pixelGroupMap[] %in% dtSrc1$pixelGroup)
-    expect_true(src %in% rcv) # src is one of the rcv
-    expect_true(sum(diff(rcv) == 1) > 1) # there are 3 adjacent cells
+    ## verify
+    rcv <- which(as.vector(pixelGroupMap[]) %in% dtRcv2$pixelGroup)
+    src <- which(as.vector(pixelGroupMap[]) %in% dtSrc1$pixelGroup)
+    expect_true(src %in% rcv) ## src is one of the rcv
+    expect_true(sum(diff(rcv) == 1) > 1) ## there are 3 adjacent cells
   } else if (whichTest == 2) {
-    # subsetting -- but it doesn't seem to work for final test
+    ## subsetting -- but it doesn't seem to work for final test
     dtRcv2 <- dtRcv1[, .SD[sample(NROW(.SD), size = min(NROW(.SD), 300))], by = "speciesCode"]
   } else {
     dtRcv2 <- dtRcv1
   }
   suppressWarnings(rm(list = c("out")))
 
-  # Run this 2x -- once with verbose -- to get extra stuff
+  ## Run this 2x -- once with verbose -- to get extra stuff
   st <- system.time({
     out <- LANDISDisp(
       dtSrc = dtSrc1,
@@ -315,9 +329,9 @@ test_that("test large files", {
     a = {
       a <- hist(DistOfSuccess,
         # breaks = -125 + seq(0, max(DistOfSuccess) + 250, by = res(pixelGroupMap)[1]),
-        main = speciesTable[as.numeric(.BY)]$species
+        main = speciesTable[as.numeric(.BY)][["species"]]
       )
-      speciesTable[as.numeric(.BY)]$species
+      speciesTable[as.numeric(.BY)][["species"]]
     },
     maxDist = max(DistOfSuccess)
   ), by = "speciesCode"]
@@ -338,10 +352,10 @@ test_that("test large files", {
       newRasterCols = c("seeddistance_eff")
     )
 
-    forest <- which(!is.na(pixelGroupMap[]))
-    src <- which(!is.na(spMap[[sppp]][]))
-    recvable <- which(!is.na(receivable[]))
-    rcvd <- out[speciesCode == sppp]$pixelIndex
+    forest <- which(!is.na(as.vector(pixelGroupMap[])))
+    src <- which(!is.na(as.vector(spMap[[sppp]][])))
+    recvable <- which(!is.na(as.vector(receivable[])))
+    rcvd <- out[speciesCode == sppp][["pixelIndex"]]
 
     spMap[[sppp]][forest] <- 0
     spMap[[sppp]][recvable] <- 2
@@ -349,8 +363,12 @@ test_that("test large files", {
     spMap[[sppp]][rcvd] <- 3
     spMap[[sppp]][intersect(src, rcvd)] <- 4
 
-    levels(spMap[[sppp]]) <- data.frame(ID = 0:4, type = c("OtherForest", "Source", "Didn't receive", "Received", "Src&Rcvd"))
+    levels(spMap[[sppp]]) <- data.frame(
+      ID = 0:4,
+      type = c("OtherForest", "Source", "Didn't receive", "Received", "Src&Rcvd")
+    )
   }
+
   if (FALSE) { # (interactive()) {
     clearPlot()
     sp <- spMap[-1]
@@ -359,23 +377,26 @@ test_that("test large files", {
 
   rrDidntExist <- if (!exists("rr")) TRUE else FALSE
   suppressWarnings(rm(list = c("rr")))
-  rr <- apply(raster::stack(spMap)[[-1]][] + 1, 2, function(x) {
+
+  rr <- apply(terra::rast(spMap)[[-1]][] + 1, 2, function(x) {
     oo <- tabulate(x)
     if (length(oo) < 5) {
       oo <- c(oo, rep(0, 5 - length(oo)))
     }
     oo
   })
-  rownames(rr) <- raster::levels(spMap[[2]])[[1]][, "type"]
+  rownames(rr) <- terra::levels(spMap[[2]])[[1]][, "type"]
   rr <- t(rr)
   rr <- as.data.frame(rr)
   rr <- cbind(rr, propSrcRcved = round(rr[, 5] / (rr[, 5] + rr[, 2]), 5))
   if (rrDidntExist) rrOrig <- rr
   speciesTable[, c(1, 5)]
   if (!(whichTest %in% 1:2)) {
-    # This is a weak test -- that is often wrong with small samples -- seems to only
-    #   work with full dataset
-    corr <- cor(speciesTable[match(rownames(rr), species)]$shadetolerance, rr[, "propSrcRcved"],
+    ## This is a weak test -- that is often wrong with small samples;
+    ## seems to only work with full dataset
+    corr <- cor(
+      speciesTable[match(rownames(rr), species)][["shadetolerance"]],
+      rr[, "propSrcRcved"],
       method = "spearman"
     )
     expect_true(corr > 0.8)
@@ -386,15 +407,18 @@ test_that("test large files", {
 })
 
 test_that("test Ward 4 immediate neighbours", {
-  library(raster)
-  library(data.table)
-  pixelGroupMap <- raster(extent(0, 1250, 0, 1750), res = 250, vals = 0)
+  skip_if_not_installed("withr")
+
+  withr::local_package("data.table")
+  withr::local_package("SpaDES.tools")
+
+  pixelGroupMap <- terra::rast(terra::ext(0, 1250, 0, 1750), resolution = 250, vals = 0)
   mp <- SpaDES.tools::middlePixel(pixelGroupMap)
-  rc <- rowColFromCell(pixelGroupMap, mp)
+  rc <- terra::rowColFromCell(pixelGroupMap, mp)
 
   pixelGroupMap[rc] <- 1
 
-  # 4 immediate neighbours
+  ## 4 immediate neighbours
   pixelGroupMap[rc + c(1, 0)] <- 2
   pixelGroupMap[rc + c(0, 1)] <- 2
   pixelGroupMap[rc + c(-1, 0)] <- 2
@@ -424,22 +448,25 @@ test_that("test Ward 4 immediate neighbours", {
   )
   # seeddistance_eff = c(75L, 400L, 30L, 100L, 80L, 60L, 400L),
   # seeddistance_max = c(100L, 5000L, 250L, 303L, 200L, 200L, 5000L)
-  cc <- xyFromCell(pixelGroupMap, 15)
-  raster::plot(pixelGroupMap)
+  cc <- terra::xyFromCell(pixelGroupMap, 15)
+
+  if (interactive()) {
+    terra::plot(pixelGroupMap)
+  }
+
   for (i in 1:100) {
-    speciesTab <-
-      structure(
-        list(
-          speciesCode = unique(dtRcv$speciesCode),
-          seeddistance_eff = sample(1L:round((res(pixelGroupMap)[1] / 2.1)), size = 7),
-          seeddistance_max = sample(round(res(pixelGroupMap)[1] / 1.9):(res(pixelGroupMap)[1]), size = 7)
-        ),
-        row.names = c(NA, -7L),
-        class = c("data.table", "data.frame")
-      )
+    speciesTab <- structure(
+      list(
+        speciesCode = unique(dtRcv$speciesCode),
+        seeddistance_eff = sample(1L:round((terra::res(pixelGroupMap)[1] / 2.1)), size = 7),
+        seeddistance_max = sample(round(res(pixelGroupMap)[1] / 1.9):(terra::res(pixelGroupMap)[1]), size = 7)
+      ),
+      row.names = c(NA, -7L),
+      class = c("data.table", "data.frame")
+    )
     seed <- sample(1e6, 1)
     # seed <- 163330
-    set.seed(seed)
+    withr::local_seed(seed)
     out <- LANDISDisp(dtSrc,
       dtRcv = dtRcv, pixelGroupMap, speciesTable = speciesTab,
       successionTimestep = 1, verbose = 1, fast = FALSE
@@ -447,23 +474,28 @@ test_that("test Ward 4 immediate neighbours", {
     #  if (NROW(out[pixelIndex == 23]) == 3) {
     #    print(i); print(seed); out[, .N, by = "speciesCode"]; break}
 
-    pixSelf <- which(pixelGroupMap[] == 1)
+    pixSelf <- which(as.vector(pixelGroupMap[]) == 1)
     expect_true(NROW(speciesTab) == sum(out$pixelIndex == pixSelf))
     oo <- out[, .N, by = c("speciesCode")]
-    expect_true(sum(oo$N) >= 34) # This will fail once in 1e6 times! It is OK if VERY VERY infrequently
+
+    ## This will fail once in 1e6 times! It is OK if VERY VERY infrequently
+    expect_true(sum(oo$N) >= 34)
   }
 })
 
 test_that("test Ward random collection of neighbours", {
-  library(raster)
-  library(data.table)
-  pixelGroupMap <- raster(extent(0, 1250, 0, 1750), res = 250, vals = 0)
+  skip_if_not_installed("withr")
+
+  withr::local_package("data.table")
+  withr::local_package("SpaDES.tools")
+
+  pixelGroupMap <- terra::rast(terra::ext(0, 1250, 0, 1750), resolution = 250, vals = 0)
   mp <- SpaDES.tools::middlePixel(pixelGroupMap)
-  rc <- rowColFromCell(pixelGroupMap, mp)
+  rc <- terra::rowColFromCell(pixelGroupMap, mp)
 
   pixelGroupMap[rc] <- 1
 
-  # 4 diagonal neighbours
+  ## 4 diagonal neighbours
   pixelGroupMap[rc + c(1, 1)] <- 2
   pixelGroupMap[rc + c(1, 0)] <- 2
   pixelGroupMap[rc + c(2, 1)] <- 2
@@ -488,27 +520,30 @@ test_that("test Ward random collection of neighbours", {
     speciesCode = lets[1:7]
   )))
 
-  cc <- xyFromCell(pixelGroupMap, 15)
-  raster::plot(pixelGroupMap)
+  cc <- terra::xyFromCell(pixelGroupMap, 15)
+
+  if (interactive()) {
+    terra::plot(pixelGroupMap)
+  }
+
   for (i in 1:100) {
-    speciesTab <-
-      data.table(
-        speciesCode = as.factor(LETTERS[1:10]),
-        seeddistance_eff = c(100, 100, 100, 100, 250, 250, 250, 250, 300, 300),
-        seeddistance_max = c(100, 200, 250, 300, 250, 300, 490, 1240, 400, 500)
-      )
+    speciesTab <- data.table(
+      speciesCode = as.factor(LETTERS[1:10]),
+      seeddistance_eff = c(100, 100, 100, 100, 250, 250, 250, 250, 300, 300),
+      seeddistance_max = c(100, 200, 250, 300, 250, 300, 490, 1240, 400, 500)
+    )
     seed <- sample(1e6, 1)
-    set.seed(seed)
+    withr::local_seed(seed)
     out <- LANDISDisp(dtSrc,
       dtRcv = dtRcv, pixelGroupMap, speciesTable = speciesTab,
       successionTimestep = 1, verbose = 1
     )
 
-    pixSelf <- which(pixelGroupMap[] == 1)
+    pixSelf <- which(as.vector(pixelGroupMap[]) == 1)
     expect_true(NROW(speciesTab) == sum(out$pixelIndex == pixSelf))
     (oo <- out[, .N, by = c("speciesCode")])
     nn <- speciesTab[out, on = "speciesCode"]
     expect_true(all(nn[, DistOfSuccess <= pmax(res(pixelGroupMap)[1], seeddistance_max)]))
-    expect_true(all(nn[, sum(DistOfSuccess == 0) == 1, by = "speciesCode"]$V1))
+    expect_true(all(nn[, sum(DistOfSuccess == 0) == 1, by = "speciesCode"][["V1"]]))
   }
 })

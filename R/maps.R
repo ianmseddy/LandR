@@ -1,75 +1,140 @@
 utils::globalVariables(c(
-  ".", "..pgdAndScAndLeading", ":=", "B", "HQ", "leading", "LQ", "mixed", "N",
+  ".", "..pgdAndScAndLeading", ":=",
+  "B", "HQ", "leading", "LQ", "mixed", "N",
   "pixelGroup", "postfireB", "prefireB", "pure",
   "severityB", "speciesCode", "speciesGroupB", "speciesProportion", "SPP",
-  "totalB", "totalcover", "Type", "vals"
+  "totalB", "totalcover", "Type", "vals", "weightedAge"
 ))
 
 #' Define flammability map
 #'
-#' @param LandCoverClassifiedMap A \code{Raster} that represents land cover
+#' @param LandCoverClassifiedMap A `Raster` that represents land cover
 #' (e.g., Land Cover Classified map from 2005 or 2010 from the Canadian Forest Service).
 #'
-#' @param nonFlammClasses numeric vector defining which classes in \code{LandCoverClassifiedMap}.
+#' @param nonFlammClasses numeric vector defining which classes in `LandCoverClassifiedMap`.
 #'
-#' @param mask A raster to use as a mask (see \code{\link[raster]{mask}}).
+#' @param mask A raster to use as a mask (see [raster::mask()]).
+#' @param to Passed to `postProcessTo(..., to = to)` and to the `mask` arg here, if
+#'   `mask` is not supplied.
 #'
-#' @param filename2 See \code{\link[reproducible]{postProcess}}. Default \code{NULL}.
+#' @param writeTo See [reproducible::postProcess()]. Default `NULL`.
+#'
+#' @param ... additional args (not used)
 #'
 #' @export
-#' @importFrom grDevices colorRampPalette
-#' @importFrom quickPlot setColors<-
-#' @importFrom raster maxValue minValue ratify reclassify writeRaster
-defineFlammable <- function(LandCoverClassifiedMap = NULL,
-                            nonFlammClasses = c(0L, 25L, 30L, 33L,  36L, 37L, 38L, 39L),
-                            mask = NULL, filename2 = NULL) {
-  if (!is.null(mask))
-    if (!is(mask, "Raster")) stop("mask must be a raster layer")
-  if (!is(LandCoverClassifiedMap, "RasterLayer")) {
-    stop("Need a classified land cover map. Currently only accepts 'LCC2005'")
+defineFlammable <- function(
+  LandCoverClassifiedMap = NULL,
+  nonFlammClasses = c(0L, 25L, 30L, 33L, 36L, 37L, 38L, 39L),
+  mask = NULL,
+  to = NULL,
+  writeTo = NULL,
+  ...
+) {
+  dots <- list(...)
+  if (is.null(writeTo) && !is.null(dots$filename2)) {
+    writeTo <- dots$filename2
   }
-  if (!is.integer(LandCoverClassifiedMap[]))
-    stop("LandCoverClassifiedMap must be an integer")
-  if (is.null(nonFlammClasses))
-    stop("Need nonFlammClasses, which are the classes that cannot burn in",
-         "the LandCoverClassifiedMap")
 
-  oldClass <- minValue(LandCoverClassifiedMap):maxValue(LandCoverClassifiedMap)
+  if (!inherits(LandCoverClassifiedMap, c("RasterLayer", "SpatRaster"))) {
+    stop("Need a classified land cover map that is a RasterLayer or SpatRaster")
+  }
+
+  if (!isInt(LandCoverClassifiedMap)) {
+    stop("LandCoverClassifiedMap must be an integer")
+  }
+
+  if (is.null(nonFlammClasses)) {
+    stop(
+      "Need nonFlammClasses, which are the classes that cannot burn in",
+      "the LandCoverClassifiedMap"
+    )
+  }
+
+  if (!is.integer(nonFlammClasses)) {
+    nonFlammClasses <- as.integer(nonFlammClasses)
+  }
+
+  if (!is.null(to)) {
+    same <- tryCatch(.compareRas(LandCoverClassifiedMap, to), error = function(e) FALSE)
+    if (!same) {
+      LandCoverClassifiedMap <- postProcessTo(LandCoverClassifiedMap, to)
+    }
+    if (is.null(mask)) {
+      mask <- to
+    }
+  }
+
+  if (!is.null(mask)) {
+    if (!inherits(mask, c("RasterLayer", "SpatRaster"))) {
+      stop("mask must be a raster layer")
+    }
+    .compareRas(LandCoverClassifiedMap, mask)
+  }
+
+  oldClass <- minFn(LandCoverClassifiedMap):maxFn(LandCoverClassifiedMap)
   newClass <- ifelse(oldClass %in% nonFlammClasses, 0L, 1L) ## NOTE: 0 codes for NON-flammable
   flammableTable <- cbind(oldClass, newClass)
-  rstFlammable <- ratify(reclassify(LandCoverClassifiedMap, flammableTable))
-  if (!is.null(filename2))
-    rstFlammable <- writeRaster(rstFlammable, filename = filename2, overwrite = TRUE)
 
-  setColors(rstFlammable, n = 2) <- colorRampPalette(c("blue", "red"))(2)
-  if (!is.null(mask)) rstFlammable[is.na(mask[])] <- NA_integer_
+  reclassed <- reclass(LandCoverClassifiedMap, flammableTable)
+  rstFlammable <- if (is(reclassed, "SpatRaster")) {
+    terra::as.factor(reclassed)
+  } else {
+    ratify(reclassed)
+  }
 
-  rstFlammable[] <- as.integer(rstFlammable[])
+  if (!is.null(writeTo)) {
+    rstFlammable <- writeRaster(rstFlammable, filename = writeTo, overwrite = TRUE)
+  }
+
+  cols <- colorRampPalette(c("blue", "red"))(2)
+  if (is(rstFlammable, "SpatRaster")) {
+    coltab(rstFlammable, layer = 1) <- cols
+  } else {
+    setColors(rstFlammable, n = 2) <- cols
+  }
+
+  if (!is.null(mask)) {
+    rstFlammable <- mask(rstFlammable, mask)
+  }
+
+  rstFlammable <- asInt(rstFlammable)
+  # rstFlammable[] <- as.integer(as.vector(rstFlammable[]))
+  set.names(rstFlammable, "flammable") ## drop whatever name baggage file carries
+
   rstFlammable
 }
 
-#' Simple \code{prepInputs} for Canadian LCC data
+#' Simple `prepInputs` for Canadian LCC data
 #'
-#' A wrapper around \code{prepInputs} for the Canadian Land Cover Classification product(s).
+#' A wrapper around `prepInputs` for the Canadian Land Cover Classification product(s).
 #'
 #' @note As of May 2021, NRCAN no longer provides/hosts the LCC2005 data.
 #' A privately hosted version of the data is available to maintain backwards compatibility,
 #' but new users/projects should use the 2010 (or newer) data.
 #'
-#' @inheritParams reproducible::cropInputs
+#' @inheritParams reproducible::cropTo
 #' @inheritParams reproducible::postProcess
 #' @inheritParams reproducible::prepInputs
 #'
 #' @param year Numeric, either 2010 or 2015. See note re: backwards compatibility for 2005.
+#' @param method passed to [terra::intersect] or [raster::intersect],
+#'   and [reproducible::prepInputs]
+#' @param writeTo passed to [reproducible::prepInputs]
 #'
 #' @export
-#' @importFrom reproducible asPath prepInputs
-prepInputsLCC <- function(year = 2010,
-                          destinationPath = asPath("."),
-                          studyArea = NULL,
-                          rasterToMatch = NULL,
-                          filename2 = NULL, ...) {
+prepInputsLCC <- function(
+  year = 2010,
+  destinationPath = asPath("."),
+  method = c("ngb", "near"),
+  writeTo = NULL,
+  ...
+) {
   dots <- list(...)
+
+  if (is.null(writeTo) && !is.null(dots$filename2)) {
+    writeTo <- dots$filename2
+  }
+
   if (is.null(dots$url)) {
     if (identical(as.integer(year), 2005L)) {
       ## May 2021: LCC2005 data no longer being hosted by NRCAN
@@ -80,85 +145,309 @@ prepInputsLCC <- function(year = 2010,
       filename <- asPath("LCC2005_V1_4a.tif")
       archive <- asPath("LandCoverOfCanada2005_V1_4.zip")
     } else if (identical(as.integer(year), 2010L)) {
-      url <- paste0("http://ftp.maps.canada.ca/pub/nrcan_rncan/",
-                    "Land-cover_Couverture-du-sol/canada-landcover_canada-couverture-du-sol/",
-                    "CanadaLandcover2010.zip")
+      url <- paste0(
+        "https://ftp.maps.canada.ca/pub/nrcan_rncan/",
+        "Land-cover_Couverture-du-sol/canada-landcover_canada-couverture-du-sol/",
+        "CanadaLandcover2010.zip"
+      )
       filename <- asPath("CAN_LC_2010_CAL.tif")
       archive <- asPath("CanadaLandcover2010.zip")
     } else if (identical(as.integer(year), 2015L)) {
-      url <- paste0("http://ftp.maps.canada.ca/pub/nrcan_rncan/",
-                    "Land-cover_Couverture-du-sol/canada-landcover_canada-couverture-du-sol/",
-                    "CanadaLandcover2015.zip")
+      url <- paste0(
+        "https://ftp.maps.canada.ca/pub/nrcan_rncan/",
+        "Land-cover_Couverture-du-sol/canada-landcover_canada-couverture-du-sol/",
+        "CanadaLandcover2015.zip"
+      )
       filename <- asPath("CAN_LC_2015_CAL.tif")
       archive <- asPath("CanadaLandcover2015.zip")
     } else {
       stop("Other LCC covers don't exist yet.")
     }
+    dots$url <- url
+    dots$targetFile <- filename
+    dots$archive <- archive
+  } else {
+    ## try to guess targetFile/archive if not passed
+    urlFile <- basename(dots$url)
+    if (grepl("\\.zip$", urlFile) && is.null(dots$archive)) {
+      dots$archive <- urlFile
+    } else {
+      if (is.null(dots$targetFile)) {
+        dots$targetFile <- urlFile
+      }
+    }
   }
 
-  Cache(prepInputs, targetFile = filename,
-        archive = archive,
-        url = url,
-        destinationPath = asPath(destinationPath),
-        studyArea = studyArea,
-        rasterToMatch = rasterToMatch,
-        method = "ngb",
-        datatype = "INT2U",
-        filename2 = filename2, ...)
+  if (identical(eval(parse(text = getOption("reproducible.rasterRead"))), terra::rast)) {
+    method <- intersect("near", method)
+  } else {
+    method <- intersect("ngb", method)
+  }
+
+  fullArgs <- append(
+    dots,
+    list(
+      destinationPath = asPath(destinationPath),
+      method = method,
+      datatype = "INT2U",
+      writeTo = writeTo
+    )
+  )
+
+  out <- do.call(prepInputs, fullArgs)
+  out[] <- as.integer(as.vector(values(out)))
+  out
+}
+
+#' Convert SCANFI Landcover layers from 1-8 codes to typical Canada LCC codes (0-230)
+#'
+#' This function has been run previously to create layers with the correct codes which
+#' are available on Google Drive. These corrected layers are available here:
+#' <https://drive.google.com/drive/folders/1zLYV-wcDjJfSflH1VkXG6sosqZZF4SYc>
+#' In the respective folder for each year, under the file name
+#' `SCANFI_att_nfiLandCover_CanadaLCCclassCodes_S_<YEAR>_v1_1.tif`
+#'
+#' @param year data year for SCANFI landcover data. 2000, 2010, and 2020 possible.
+#'
+#' @return a `SpatRaster` with corrected classification codes
+#'
+#' @param ... additional args (not used)
+#'
+#' @export
+convert_SCANFI_LCC_codes <- function(year = 2000, ...) {
+  if (!(year %in% c(2000, 2010, 2020))) {
+    stop("SCANFI Landcover does not exist for this year")
+  }
+  dots <- list(...)
+
+  if (year == 2000) {
+    lccURL <- paste0("https://drive.google.com/file/d/15AlzqODmeVs0Aev7o7PIzZti2XLPG78z")
+    lccTF <- paste0("SCANFI_att_nfiLandCover_S_", year, "_v1_1.tif")
+  } else if (year == 2010) {
+    lccURL <- paste0("https://drive.google.com/file/d/1JOg9f7N4hZSCky_GhrPDZMYkp39XfS2h")
+    lccTF <- paste0("SCANFI_att_nfiLandCover_S_", year, "_v1_1.tif")
+  } else if (year == 2020) {
+    lccURL <- paste0("https://drive.google.com/file/d/11sQu1mdPtVsWjFUBNx3TrzpksZ6ri1pJ")
+    lccTF <- paste0("SCANFI_att_nfiLandCover_S_", year, "_v1_1.tif")
+  }
+
+  dots$url <- lccURL
+  dots$targetFile <- lccTF
+
+  scanfi_lcc <- do.call(prepInputs, dots)
+
+  ## Bryoids, herbs, rock/exposed, shrubs, broadleaf, conifer, mixedwood, water
+  oldVals <- 1:8
+  newVals <- c(40, 100, 30, 50, 220, 210, 230, 20)
+
+  scanfi_lcc_corrected <- terra::subst(scanfi_lcc, from = oldVals, to = newVals)
+  rm(scanfi_lcc)
+
+  return(scanfi_lcc_corrected)
+}
+
+#' Obtain an LCC layer for a given year from SCANFI, with forest matching the FAO definition
+#'
+#' @param year data year for LCC data. 2000, 2010, and 2020 possible.
+#' @param disturbedCode value assigned to pixels that are forest per FAO definition but not in LCC year
+#' @param resampleMethod method used when resampling LCC layers to match `rasterToMatch`
+#' @param ... passed to `prepInputs`
+#'
+#' @return a `SpatRaster` with corrected forest pixels
+#'
+#' @export
+prepInputs_SCANFI_LCC_FAO <- function(
+  year = 2010,
+  disturbedCode = 240,
+  resampleMethod = "near",
+  ...
+) {
+  if (!(year %in% c(2000, 2010, 2020))) {
+    stop("LCC for this year is unavailable")
+  }
+  newFilename <- NULL
+  writeToFN <- NULL
+  dots <- list(...)
+  if (!is.null(dots$writeTo)) {
+    ## must pass a different file name to prepInputs as the object that is Cached
+    ## will inevitably be modified later in this function
+    writeToFN <- dots$writeTo
+    ## assign a temporary filename for the raw LCC
+    newFilename <- paste0("raw_", dots$writeTo)
+    dots$writeTo <- NULL
+  }
+
+  # if (is.null(dots$rasterToMatch) && is.null(dots$cropTo) && is.null(dots$to)) {
+  #   stop("the NTEMS raster file is too large to process without cropping via `rasterToMatch` or `cropTo`")
+  # }
+
+  if (isTRUE(getOption("reproducible.gdalwarp"))) {
+    message("temporarily setting reproducible.usegdalwarp to FALSE to avoid error")
+    opts <- options(reproducible.gdalwarp = FALSE)
+    on.exit(options(opts), add = TRUE)
+  }
+  ## Data codes:
+  ## 0 = no change; 20 = water; 31 = snow_ice; 32 = rock_rubble; 33 = exposed_barren_land;
+  ## 40 = bryoids; 50 = shrubs; 80 = wetland; 81 = wetland-treed; 100 = herbs; 210 = coniferous;
+  ## 220 = broadleaf; 230 = mixedwood
+  if (year == 2000) {
+    lccURL <- "https://drive.google.com/file/d/1zqzTSDk9mtyRhcQuMsRMK2WDwkuk24kt"
+  } else if (year == 2010) {
+    lccURL <- "https://drive.google.com/file/d/1q1LOewgbanVUAySCyJqjc8VcSl4958TP"
+  } else if (year == 2020) {
+    lccURL <- "https://drive.google.com/file/d/1ZwEspwpcpZwIYvYEnYmd7Ux44goNvDB2"
+  }
+  lccTF <- paste0("SCANFI_att_nfiLandCover_CanadaLCCclassCodes_S_", year, "_v1_1.tif")
+
+  ## fix dots
+  dots$url <- lccURL
+  dots$targetFile <- lccTF
+  dots$method <- resampleMethod
+  dots$writeTo <- newFilename
+  # digs <- .robustDigest(dots)
+  lcc <- do.call(prepInputs, dots) # |>
+  #  Cache(.functionName = paste0("prepInputs_NTEMS_LCC_FAO_", year),
+  #        omitArgs = c("targetFile", "writeTo"),
+  #        .cacheExtra = digs)
+
+  dots$writeTo <- writeToFN
+
+  ## 2024-12: see #110; don't delete CA_forest_VLCE2 raster even though it's 24GB
+  ## deleting it results in redownload every time and breaks parallel sims (race condition)
+  # toUnlink <- ifelse(is.null(dots$destinationPath), lccTF,
+  #                    file.path(dots$destinationPath, lccTF))
+  # unlink(toUnlink)
+
+  ## restore dots$writeTo - it will be NULL if it wasn't passed
+
+  ## 1 is forest, 2 is land that can meet the FAO definition of forest
+  ## do not pass dots, or the filename is passed and is overwritten
+  url <- "https://opendata.nfis.org/downloads/forest_change/CA_FAO_forest_2019.zip"
+  ## let terra options dictate whether fao is on disk or not
+
+  fao <- prepInputs(
+    url = url,
+    method = resampleMethod,
+    destinationPath = dots$destinationPath,
+    to = lcc
+  ) # |> Cache(omitArgs = "to", .cacheExtra = digs)
+  ## pixels may not be disturbed yet if year is prior to 2019 (FAO year)
+  ## adjust non-forest LCC that are disturbed forest to disturbedCode
+  DisturbedAdjust <- function(LCC, FAO, newVal = disturbedCode) {
+    LCC[FAO == 2 & !LCC %in% c(210, 220, 230)] <- newVal
+    return(LCC)
+  }
+  message("Updating codes on LCC with FAO data...")
+  input <- c(lcc, fao)
+  out <- terra::lapp(input, fun = DisturbedAdjust, usenames = FALSE)
+  # lcc <- terra::init(lcc, as.vector(out))
+
+  if (!is.null(dots$writeTo)) {
+    fp <- if (!is.null(dots$destinationPath)) {
+      file.path(dots$destinationPath, dots$writeTo)
+    } else {
+      dots$writeTo
+    }
+    ## assign it to itself or it stays in memory
+    out <- writeRaster(out, filename = fp, overwrite = TRUE) ## overwrite lcc
+  }
+  message("... done ... cleaning up RAM")
+  rm(input, lcc, fao) ## remove them before doing gc
+  gc()
+  return(out)
+}
+
+#' Produce stand age map based on `cohortData`
+#'
+#' @template cohortData
+#' @template pixelGroupMap
+#' @param weight variable by which to weight `cohortData` ages. one of `"biomass"` or `NA`.
+#'               `NA` means use max unweighted age.
+#' @template doAssertion
+#'
+#' @return raster of the same type as `pixelGroupMap`.
+#'
+#' @export
+standAgeMapGenerator <- function(
+  cohortData,
+  pixelGroupMap,
+  weight = "biomass",
+  doAssertion = getOption("LandR.assertions", FALSE)
+) {
+  if (identical(tolower(weight), "biomass")) {
+    cohortData[, weightedAge := floor(sum(age * B) / sum(B) / 10) * 10, .(pixelGroup)]
+  } else {
+    ## unweighted max age
+    cohortData[, weightedAge := floor(max(age) / 10) * 10, .(pixelGroup)]
+  }
+  cohortDataReduced <- cohortData[, c("pixelGroup", "weightedAge")]
+  cohortDataReduced <- unique(cohortDataReduced)
+
+  names(pixelGroupMap) <- "pixelGroup"
+  standAgeMap <- rasterizeReduced(
+    cohortDataReduced,
+    pixelGroupMap,
+    "weightedAge",
+    mapCode = "pixelGroup"
+  )
+
+  return(standAgeMap)
 }
 
 #' Make a vegetation type map from a stack of species abundances
 #'
 #' @description
-#' \code{makeVegTypeMap} is a wrapper around \code{vegTypeMapGenerator}
-#' that works from a species stack of percent cover. These do not have
-#' to sum to 100%
+#' `makeVegTypeMap` is a wrapper around `vegTypeMapGenerator`
+#' that works from a species stack of percent cover.
+#' These do not have to sum to 100%%
 #'
-#' @param speciesStack A \code{RasterStack} of species abundances.
-#'                     This must be one \code{RasterLayer} per species.
-#' @param vegLeadingProportion See \code{vegTypeMapGenerator}.
-#' @param mixed Deprecated. See \code{mixedType} argument to \code{vegTypeMapGenerator}.
-#' @param ... Other arguments passed to \code{vegTypeMapGenerator}, i.e.,
-#'   \code{vegLeadingProportion}, \code{mixedType}, \code{sppEquiv},
-#'   \code{sppEquivCol}, \code{colors}, \code{pixelGroupColName}, and \code{doAssertion}
+#' @param speciesStack A `RasterStack` of species abundances.
+#'                     This must be one `RasterLayer` per species.
+#' @template vegLeadingProportion
+#' @param mixed Deprecated. See `mixedType` argument to [vegTypeMapGenerator].
+#' @param ... Other arguments passed to [vegTypeMapGenerator], i.e.,
+#'   `vegLeadingProportion`, `mixedType`, `sppEquiv`,
+#'   `sppEquivCol`, `colors`, `pixelGroupColName`, and `doAssertion`
 #'
 #' @return A factor raster
 #'
 #' @export
-#' @importFrom quickPlot numLayers
-#' @importFrom raster levels maxValue raster
-#' @importFrom SpaDES.tools inRange
 #' @rdname LandR-deprecated
 makeVegTypeMap <- function(speciesStack, vegLeadingProportion, mixed, ...) {
   .Deprecated("vegTypeMapGenerator")
 
-  if (isTRUE(mixed)) mixed <- 2
+  if (isTRUE(mixed)) {
+    mixed <- 2
+  }
 
-  vegTypeMapGenerator(x = speciesStack, vegLeadingProportion = vegLeadingProportion,
-                      mixedType = as.numeric(mixed), ...)
+  vegTypeMapGenerator(
+    x = speciesStack,
+    vegLeadingProportion = vegLeadingProportion,
+    mixedType = as.numeric(mixed),
+    ...
+  )
 }
 
 #' Generate vegetation type map
 #'
-#' @param x Either a \code{cohortData} object or a \code{speciesCover} \code{RasterStack}
+#' @param x Either a `cohortData` object or a `speciesCover` `RasterStack`/`SpatRaster`
 #'
 #' @template pixelGroupMap
 #'
-#' @param vegLeadingProportion Numeric between 0-1, determining the relative biomass
-#'               threshold a species needs to pass to be considered "leading".
+#' @template vegLeadingProportion
 #'
-#' @param mixedType An integer defining whether mixed stands are of any kind of species
-#'                  admixture (1), or only when deciduous mixed with conifer (2).
-#'                  Defaults to 2.
+#' @param mixedType An integer defining whether mixed stands are:
+#'                  not differentiated (0), any kind of species admixture (1),
+#'                  or deciduous mixed with conifer (2; default).
 #'
 #' @template sppEquiv
 #'
 #' @template sppEquivCol
 #'
 #' @param colors A named vector of colour codes. The names MUST match the names of species
-#'               in \code{cohortData$speciesCode}, plus an optional "Mixed" colour.
+#'               in `cohortData$speciesCode`, plus an optional "Mixed" colour.
 #'
-#' @param pixelGroupColName Name of the column in \code{pixelGroup} to use.
+#' @param pixelGroupColName Name of the column in `pixelGroup` to use.
 #'
 #' @template doAssertion
 #'
@@ -166,240 +455,244 @@ makeVegTypeMap <- function(speciesStack, vegLeadingProportion, mixed, ...) {
 #'
 #' @author Eliot McIntire, Ceres Barros, Alex Chubaty
 #' @export
-#' @importFrom data.table copy data.table setkey setorderv
-#' @importFrom pemisc factorValues2
-#' @importFrom raster getValues projection projection<- setValues
-#' @importFrom SpaDES.tools rasterizeReduced
-#' @importFrom utils data
 #' @rdname vegTypeMapGenerator
 vegTypeMapGenerator <- function(x, ...) {
-  UseMethod("vegTypeMapGenerator")
+  UseMethod("vegTypeMapGenerator", x)
 }
 
 #' @export
 #' @rdname vegTypeMapGenerator
-vegTypeMapGenerator.RasterStack <- function(x, ..., doAssertion = getOption("LandR.doAssertion", TRUE)) {
-  pixelTable <- suppressMessages(makePixelTable(x, printSummary = FALSE, doAssertion = doAssertion))
-  cohortTable <- suppressMessages(.createCohortData(pixelTable, rescale = FALSE, doAssertion = doAssertion))
-  cohortTable <- cohortTable[cover > 0]
-  pixelGroupMap <- raster(x)
-  pixelGroupMap[pixelTable[["pixelIndex"]]] <- pixelTable[["initialEcoregionCode"]]
-  vegTypeMap <- vegTypeMapGenerator(x = cohortTable,
-                                    pixelGroupMap = pixelGroupMap,
-                                    pixelGroupColName = "initialEcoregionCode",
-                                    doAssertion = doAssertion,
-                                    ...)
+vegTypeMapGenerator.default <- function(
+  x,
+  ...,
+  doAssertion = getOption("LandR.assertions", FALSE)
+) {
+  if (inherits(x, c("Raster", "SpatRaster"))) {
+    pixelTable <- suppressMessages(makePixelTable(
+      x,
+      printSummary = FALSE,
+      doAssertion = doAssertion
+    ))
+    sppCols <- grep("cover", colnames(pixelTable), value = TRUE)
+    cohortTable <- suppressMessages(.createCohortData(
+      pixelTable,
+      sppColumns = sppCols,
+      rescale = FALSE,
+      doAssertion = doAssertion
+    ))
+    cohortTable <- cohortTable[cover > 0]
+    pixelGroupMap <- rasterRead(x[[1]]) ## works in x is multi or single layer
+    names(pixelGroupMap) <- names(rasterRead())
+    pixelGroupMap[pixelTable[["pixelIndex"]]] <- pixelTable[["initialEcoregionCode"]]
+    vegTypeMap <- vegTypeMapGenerator(
+      x = cohortTable,
+      pixelGroupMap = pixelGroupMap,
+      pixelGroupColName = "initialEcoregionCode",
+      doAssertion = doAssertion,
+      ...
+    )
 
-  if (FALSE) { # This is the old version -- Eliot & Alex July 11, 2019
-    sumVegPct <- sum(speciesStack) ## TODO: how is the sum >100 ?
+    if (FALSE) {
+      # This is the old version -- Eliot & Alex July 11, 2019
+      sumVegPct <- sum(speciesStack) ## TODO: how is the sum >100 ?
 
-    if (isTRUE(mixed)) {
-      ## create "mixed" layer, which is given a value slightly higher than any other layer,
-      ## if it is deemed a mixed pixel.
-      ## All layers must be below vegLeadingProportion to be called Mixed.
-      ## This check turns stack to binary: 1 if < vegLeadingProportion; 0 if more than.
-      ## Then, sum should be numLayers of all are below vegLeadingProportion
-      whMixed <- which(sum(speciesStack < (100 * vegLeadingProportion))[] == numLayers(speciesStack))
-      MixedRas <- speciesStack[[1]]
-      MixedRas[!is.na(speciesStack[[1]][])] <- 0
-      MixedRas[whMixed] <- max(maxValue(speciesStack)) * 1.01
+      if (isTRUE(mixed)) {
+        ## create "mixed" layer, which is given a value slightly higher than any other layer,
+        ## if it is deemed a mixed pixel.
+        ## All layers must be below vegLeadingProportion to be called Mixed.
+        ## This check turns stack to binary: 1 if < vegLeadingProportion; 0 if more than.
+        ## Then, sum should be numLayers of all are below vegLeadingProportion
+        whMixed <- which(
+          sum(speciesStack < (100 * vegLeadingProportion))[] == numLayers(speciesStack)
+        )
+        MixedRas <- speciesStack[[1]]
+        MixedRas[!is.na(as.vector(speciesStack[[1]][]))] <- 0
+        MixedRas[whMixed] <- max(maxFn(speciesStack)) * 1.01
 
-      speciesStack$Mixed <- MixedRas
-    }
-
-    a <- speciesStack[]
-    nas <- is.na(a[, 1])
-    maxes <- apply(a[!nas, ], 1, function(x) {
-      whMax <- which(x == max(x, na.rm = TRUE))
-      if (length(whMax) > 1) {
-        whMax <- sample(whMax, size = 1)
+        speciesStack$Mixed <- MixedRas
       }
-      return(whMax)
-    })
 
-    vegTypeMap <- raster(speciesStack[[1]])
+      a <- speciesStack[]
+      nas <- is.na(a[, 1])
+      maxes <- apply(a[!nas, ], 1, function(x) {
+        whMax <- which(x == max(x, na.rm = TRUE))
+        if (length(whMax) > 1) {
+          whMax <- sample(whMax, size = 1)
+        }
+        return(whMax)
+      })
 
-    vegTypeMap[!nas] <- maxes
+      vegTypeMap <- rasterRead(speciesStack[[1]])
 
-    layerNames <- names(speciesStack)
-    names(layerNames) <- layerNames
-    levels(vegTypeMap) <- data.frame(ID = seq(layerNames), Species = names(layerNames),
-                                     stringsAsFactors = TRUE)
-    vegTypeMap
+      vegTypeMap[!nas] <- maxes
 
+      layerNames <- names(speciesStack)
+      names(layerNames) <- layerNames
+      levels(vegTypeMap) <- data.frame(
+        ID = seq(layerNames),
+        Species = names(layerNames),
+        stringsAsFactors = TRUE
+      )
+      vegTypeMap
+    }
+    return(vegTypeMap)
+  } else {
+    stop("x should be a Raster or SpatRaster")
   }
-  return(vegTypeMap)
 }
 
-#' @export
-#' @importFrom SpaDES.tools inRange
-#' @rdname vegTypeMapGenerator
-#' @include cohorts.R
 #' @examples
 #' library(data.table)
-#' library(raster)
-#' x <- data.table(pixelGroup = rep(1:2, each = 2), B = c(100, 200, 20, 400),
-#'                 speciesCode = rep(c("Pice_Gla", "Popu_Tre"), 2))
-#' pixelGroupMap <- raster(extent(0,3, 0, 3), res = 1)
+#' library(terra)
+#' x <- data.table(
+#'   pixelGroup = rep(1:2, each = 2), B = c(100, 200, 20, 400),
+#'   speciesCode = rep(c("Pice_Gla", "Popu_Tre"), 2)
+#' )
+#' pixelGroupMap <- rast(ext(0, 3, 0, 3), res = 1)
 #' pixelGroupMap[] <- sample(1:2, size = 9, replace = TRUE)
 #' vtm <- vegTypeMapGenerator(x, pixelGroupMap = pixelGroupMap)
-vegTypeMapGenerator.data.table <- function(x, pixelGroupMap, vegLeadingProportion = 0.8,
-                                           mixedType = 2, sppEquiv = NULL, sppEquivCol, colors,
-                                           pixelGroupColName = "pixelGroup",
-                                           doAssertion = getOption("LandR.assertions", TRUE), ...) {
+#'
+#' @export
+#' @include cohorts.R
+#'
+#' @rdname vegTypeMapGenerator
+vegTypeMapGenerator.data.table <- function(
+  x,
+  pixelGroupMap,
+  vegLeadingProportion = 0.8,
+  mixedType = 2,
+  sppEquiv = NULL,
+  sppEquivCol,
+  colors,
+  pixelGroupColName = "pixelGroup",
+  doAssertion = getOption("LandR.assertions", TRUE),
+  ...
+) {
+  stopifnot(mixedType %in% 0:2, length(mixedType) == 1)
+
   nrowCohortData <- NROW(x)
   leadingBasedOn <- preambleVTG(x, vegLeadingProportion, doAssertion, nrowCohortData)
 
   if (mixedType == 2) {
     if (is.null(sppEquiv)) {
-      sppEquiv <- get(data("sppEquivalencies_CA", package = "LandR", envir = environment()),
-                      inherits = FALSE)
+      sppEquiv <- get(
+        data("sppEquivalencies_CA", package = "LandR", envir = environment()),
+        inherits = FALSE
+      )
 
       # Find the sppEquivCol that best matches what you have in x
-      sppEquivCol <- names(sort(sapply(sppEquiv, function(xx) sum(xx %in% unique(x$species))),
-                                decreasing = TRUE)[1])
-      message(paste0("Using mixedType == 2, but no sppEquiv provided. ",
-                     "Attempting to use data('sppEquivalencies_CA', 'LandR') ",
-                     "and sppEquivCol == '", sppEquivCol, "'"))
+      sppEquivCol <- names(sort(
+        sapply(sppEquiv, function(xx) sum(xx %in% unique(x$species))),
+        decreasing = TRUE
+      )[1])
+      message(paste0(
+        "Using mixedType == 2, but no sppEquiv provided. ",
+        "Attempting to use data('sppEquivalencies_CA', 'LandR') ",
+        "and sppEquivCol == '",
+        sppEquivCol,
+        "'"
+      ))
     }
   }
-
-  ## use new vs old algorithm based on size of x. new one (2) is faster in most cases.
-  ## enable assertions to view timings for each algorithm before deciding which to use.
-  algo <- ifelse(nrowCohortData > 3.5e6, 1, 2)
 
   pgdAndSc <- c(pixelGroupColName, "speciesCode")
   pgdAndScAndLeading <- c(pgdAndSc, leadingBasedOn)
   totalOfLeadingBasedOn <- paste0("total", leadingBasedOn)
   speciesOfLeadingBasedOn <- paste0("speciesGroup", leadingBasedOn)
-  if (algo == 1 || isTRUE(doAssertion)) {
-    # slower -- older, but simpler Eliot June 5, 2019
-    # 1. Find length of each pixelGroup -- don't include pixelGroups in "by" that have only 1 cohort: N = 1
-    cohortData1 <- copy(x)
-    systimePre1 <- Sys.time()
-    pixelGroupData1 <- cohortData1[, list(N = .N), by = pixelGroupColName]
 
-    # Calculate speciesProportion from cover or B
-    pixelGroupData1 <- cohortData1[, ..pgdAndScAndLeading][pixelGroupData1, on = pixelGroupColName]
-    set(pixelGroupData1, NULL, totalOfLeadingBasedOn, pixelGroupData1[[leadingBasedOn]])
+  ## 1. Find length of each pixelGroup -- don't include pixelGroups in "by" that have only 1 cohort: N = 1
+  cohortData1 <- copy(x)
+  systimePre1 <- Sys.time()
+  pixelGroupData1 <- cohortData1[, list(N = .N), by = pixelGroupColName]
 
-    if (identical(leadingBasedOn, "cover")) {
-      pixelGroupData1[N != 1, (totalOfLeadingBasedOn) := sum(cover, na.rm = TRUE), by = pixelGroupColName]
-      pixelGroupData1 <- pixelGroupData1[, list(sum(cover, na.rm = TRUE), totalcover[1]), by = pgdAndSc]
-    } else {
-      pixelGroupData1[N != 1, (totalOfLeadingBasedOn) := sum(B, na.rm = TRUE), by = pixelGroupColName]
-      pixelGroupData1 <- pixelGroupData1[, list(sum(B, na.rm = TRUE), totalB[1]), by = pgdAndSc]
-    }
-    setnames(pixelGroupData1, old = c("V1", "V2"), new = c(speciesOfLeadingBasedOn, totalOfLeadingBasedOn))
+  ## Calculate speciesProportion from cover or B
+  pixelGroupData1 <- cohortData1[, ..pgdAndScAndLeading][pixelGroupData1, on = pixelGroupColName]
+  set(pixelGroupData1, NULL, totalOfLeadingBasedOn, pixelGroupData1[[leadingBasedOn]])
 
-    set(pixelGroupData1, NULL, "speciesProportion", pixelGroupData1[[speciesOfLeadingBasedOn]] /
-          pixelGroupData1[[totalOfLeadingBasedOn]])
-    systimePost1 <- Sys.time()
-
-    setorderv(pixelGroupData1, pixelGroupColName)
+  if (identical(leadingBasedOn, "cover")) {
+    pixelGroupData1[
+      N != 1,
+      (totalOfLeadingBasedOn) := sum(cover, na.rm = TRUE),
+      by = pixelGroupColName
+    ]
+    pixelGroupData1 <- pixelGroupData1[,
+      list(sum(cover, na.rm = TRUE), totalcover[1]),
+      by = pgdAndSc
+    ]
+  } else {
+    pixelGroupData1[N != 1, (totalOfLeadingBasedOn) := sum(B, na.rm = TRUE), by = pixelGroupColName]
+    pixelGroupData1 <- pixelGroupData1[, list(sum(B, na.rm = TRUE), totalB[1]), by = pgdAndSc]
   }
+  setnames(
+    pixelGroupData1,
+    old = c("V1", "V2"),
+    new = c(speciesOfLeadingBasedOn, totalOfLeadingBasedOn)
+  )
 
-  if (algo == 2 || isTRUE(doAssertion)) {
-    # Replacement algorithm to calculate speciesProportion
-    #  Logic is similar to above --
-    #  1. sort by pixelGroup
-    #  2. calculate N, use this to repeat itself (instead of a join above)
-    #  3. calculate speciesProportion, noting to calculate with by only if N > 1, otherwise
-    #     it is a simpler non-by calculation
-    cohortData2 <- copy(x)
-    systimePre2 <- Sys.time()
-    setkeyv(cohortData2, pgdAndSc)
-    # setorderv(x, pixelGroupColName)
-    pixelGroupData2 <- cohortData2[, list(N = .N), by = pixelGroupColName]
-    cohortData2 <- cohortData2[, ..pgdAndScAndLeading]
+  set(
+    pixelGroupData1,
+    NULL,
+    "speciesProportion",
+    pixelGroupData1[[speciesOfLeadingBasedOn]] / pixelGroupData1[[totalOfLeadingBasedOn]]
+  )
+  systimePost1 <- Sys.time()
 
-    N <- rep.int(pixelGroupData2$N, pixelGroupData2$N)
-    wh1 <- N == 1
-    set(cohortData2, which(wh1), totalOfLeadingBasedOn, cohortData2[[leadingBasedOn]][wh1])
-    if (identical(leadingBasedOn, "cover")) {
-      totalBNot1 <- cohortData2[!wh1, list(N = .N, totalcover = sum(cover, na.rm = TRUE)), by = pixelGroupColName]
-    } else {
-      totalBNot1 <- cohortData2[!wh1, list(N = .N, totalB = sum(B, na.rm = TRUE)), by = pixelGroupColName]
-    }
-    totalBNot1 <- rep.int(totalBNot1[[totalOfLeadingBasedOn]], totalBNot1[["N"]])
-    set(cohortData2, which(!wh1), totalOfLeadingBasedOn, totalBNot1)
+  setorderv(pixelGroupData1, pixelGroupColName)
 
-    b <- cohortData2[, list(N = .N), by = pgdAndSc]
-    b <- rep.int(b[["N"]], b[["N"]])
-    GT1 <- (b > 1)
-    if (any(GT1)) {
-      pixelGroupData2List <- list()
-      cohortData2[GT1, speciesProportion := sum(B, na.rm = TRUE) / totalB[1], by = pgdAndSc]
-      cohortData2[!GT1, speciesProportion := B / totalB]
-      #pixelGroupData2List[[2]] <- cohortData2[!GT1]
-      #pixelGroupData2 <- rbindlist(pixelGroupData2List)
-    } else {
-      # cols <- c(pixelGroupColName, "speciesCode", "speciesProportion")
-      set(cohortData2, NULL, "speciesProportion", cohortData2[[leadingBasedOn]] /
-            cohortData2[[totalOfLeadingBasedOn]])
-      # pixelGroupData2[[NROW(pixelGroupData2) + 1]] <- cohortData2[!GT1, ..cols]
-    }
-    pixelGroupData2 <- cohortData2
-    systimePost2 <- Sys.time()
-  }
+  x <- cohortData1
+  pixelGroupData <- pixelGroupData1
+  rm(pixelGroupData1)
 
-  if (isTRUE(doAssertion)) {
-    ## slower -- older, but simpler Eliot June 5, 2019
-    ## TODO: these algorithm tests should be deleted after a while. See date on prev line.
-    if (!exists("oldAlgoVTM", envir = .pkgEnv)) .pkgEnv$oldAlgoVTM <- 0
-    if (!exists("newAlgoVTM", envir = .pkgEnv)) .pkgEnv$newAlgoVTM <- 0
-    .pkgEnv$oldAlgoVTM <- .pkgEnv$oldAlgoVTM + (systimePost1 - systimePre1)
-    .pkgEnv$newAlgoVTM <- .pkgEnv$newAlgoVTM + (systimePost2 - systimePre2)
-    message("LandR::vegTypeMapGenerator: new algo ", .pkgEnv$newAlgoVTM)
-    message("LandR::vegTypeMapGenerator: old algo ", .pkgEnv$oldAlgoVTM)
-    setorderv(pixelGroupData2, pgdAndSc)
-    whNA <- unique(unlist(sapply(pixelGroupData2, function(xx) which(is.na(xx)))))
-    pixelGroupData1 <- pixelGroupData1[!pixelGroupData2[whNA], on = pgdAndSc]
-    setkeyv(pixelGroupData1, pgdAndSc)
-    setkeyv(pixelGroupData2, pgdAndSc)
-    aa <- pixelGroupData1[pixelGroupData2, on = pgdAndSc]
-    if (!isTRUE(all.equal(aa[["speciesProportion"]], aa[["i.speciesProportion"]])))
-      stop("Old algorithm in vegMapGenerator is different than new map")
-  }
-
-  if (algo == 1) {
-    x <- cohortData1
-    pixelGroupData <- pixelGroupData1
-    rm(pixelGroupData1)
-  } else if (algo == 2) {
-    x <- cohortData2
-    pixelGroupData <- pixelGroupData2
-    rm(pixelGroupData2)
-  }
-
-  ########################################################
-  #### Determine "mixed"
-  ########################################################
+  ## Determine "mixed" -----------------------------------
   if (FALSE) {
     ## old algorithm; keep this code as reference -- it's simpler to follow
     b1 <- Sys.time()
-    pixelGroupData4 <- x[, list(totalB = sum(B, na.rm = TRUE),
-                                speciesCode, B), by = pixelGroup]
-    pixelGroupData4 <- pixelGroupData4[, .(speciesGroupB = sum(B, na.rm = TRUE),
-                                           totalB = totalB[1]),
-                                       by = pgdAndSc]
-    set(pixelGroupData4, NULL, "speciesProportion", pixelGroupData4$speciesGroupB /
-          pixelGroupData4$totalB)
+    pixelGroupData4 <- x[, list(totalB = sum(B, na.rm = TRUE), speciesCode, B), by = pixelGroup]
+    pixelGroupData4 <- pixelGroupData4[,
+      .(speciesGroupB = sum(B, na.rm = TRUE), totalB = totalB[1]),
+      by = pgdAndSc
+    ]
+    set(
+      pixelGroupData4,
+      NULL,
+      "speciesProportion",
+      pixelGroupData4$speciesGroupB / pixelGroupData4$totalB
+    )
     pixelGroupData4[, speciesProportion := speciesGroupB / totalB]
     b2 <- Sys.time()
-    mussage(b2 - b1)
-    all.equal(pixelGroupData4[, .(pixelGroup, speciesCode, totalB)], pixelGroupData[
-      , .(pixelGroup, speciesCode, totalB)])
+    message(b2 - b1)
+    all.equal(
+      pixelGroupData4[, .(pixelGroup, speciesCode, totalB)],
+      pixelGroupData[, .(pixelGroup, speciesCode, totalB)]
+    )
   }
 
-  if (mixedType == 1) {
+  if (mixedType == 0) {
+    ## 1. sort on pixelGroup and speciesProportion, reverse so 1st row of each pixelGroup is the largest
+    ## 2. Keep only first row in each pixelGroup
+    pixelGroupData3 <- pixelGroupData[, list(
+      speciesCode,
+      get(pixelGroupColName),
+      speciesProportion
+    )]
+    setnames(pixelGroupData3, "V2", pixelGroupColName)
+    setorderv(pixelGroupData3, cols = c(pixelGroupColName, "speciesProportion"), order = -1L)
+    set(pixelGroupData3, NULL, "speciesProportion", NULL)
+    pixelGroupData3 <- pixelGroupData3[, .SD[1], by = pixelGroupColName]
+    setnames(pixelGroupData3, "speciesCode", "leading")
+  } else if (mixedType == 1) {
     ## create "mixed" class #    -- Eliot May 28, 2019 -- faster than previous below
     ## 1. anything with >= vegLeadingProportion is "pure"
     ## 2. sort on pixelGroup and speciesProportion, reverse so that 1st row of each pixelGroup is the largest
     ## 3. Keep only first row in each pixelGroup
     ## 4. change column names and convert pure to mixed ==> mixed <- !pure
-    pixelGroupData3 <- pixelGroupData[, list(pure = speciesProportion >= vegLeadingProportion,
-                                             speciesCode, pixelGroup, speciesProportion)]
+    pixelGroupData3 <- pixelGroupData[, list(
+      pure = speciesProportion >= vegLeadingProportion,
+      speciesCode,
+      get(pixelGroupColName),
+      speciesProportion
+    )]
+    setnames(pixelGroupData3, "V3", pixelGroupColName)
     setorderv(pixelGroupData3, cols = c(pixelGroupColName, "speciesProportion"), order = -1L)
     set(pixelGroupData3, NULL, "speciesProportion", NULL)
     pixelGroupData3 <- pixelGroupData3[, .SD[1], by = pixelGroupColName]
@@ -416,15 +709,16 @@ vegTypeMapGenerator.data.table <- function(x, pixelGroupMap, vegLeadingProportio
     # pixelGroupData2[mixed == TRUE, leading := "Mixed"]
     # b2 <- Sys.time()
   } else if (mixedType == 2) {
-    if (!sppEquivCol %in% colnames(sppEquiv))
+    if (!sppEquivCol %in% colnames(sppEquiv)) {
       stop(sppEquivCol, " is not in sppEquiv. Please pass an existing sppEquivCol")
+    }
 
     sppEq <- data.table(sppEquiv[[sppEquivCol]], sppEquiv[["Type"]])
 
     names(sppEq) <- c("speciesCode", "Type")
     setkey(pixelGroupData, speciesCode)
 
-    # don't need all columns now
+    ## don't need all columns now
     colsToDelete <- c("rasterToMatch", leadingBasedOn, totalOfLeadingBasedOn)
     colsToDelete <- colsToDelete[colsToDelete %in% colnames(pixelGroupData)]
     set(pixelGroupData, NULL, colsToDelete, NULL)
@@ -432,76 +726,93 @@ vegTypeMapGenerator.data.table <- function(x, pixelGroupMap, vegLeadingProportio
     setkeyv(pixelGroupData, pgdAndSc)
 
     setkeyv(pixelGroupData3, pgdAndSc)
-    mixedType2Condition <- quote(Type == "Deciduous" &
-                                   speciesProportion < vegLeadingProportion &
-                                   speciesProportion > 1 - vegLeadingProportion)
+    mixedType2Condition <- quote(
+      Type == "Deciduous" &
+        speciesProportion < vegLeadingProportion &
+        speciesProportion > 1 - vegLeadingProportion
+    )
     pixelGroupData3[, mixed := FALSE]
 
-    if (algo == 2 || isTRUE(doAssertion)) {
-      b <- pixelGroupData3[, list(N = .N), by = pixelGroupColName]
-      b <- rep.int(b[["N"]], b[["N"]])
-      GT1 <- b > 1
 
-
-      pgd3GT1 <- pixelGroupData3[GT1]
-      pgd3NGT1 <- pixelGroupData3[!GT1]
-
-      pgd3GT1[eval(mixedType2Condition), mixed := TRUE, by = pixelGroupColName]
-      pgd3GT1[, mixed := any(mixed), by = pixelGroupColName]
-      pixelGroupData3 <- rbindlist(list(pgd3NGT1, pgd3GT1))
-    } else {
-      pixelGroupData3[eval(mixedType2Condition), mixed := TRUE, by = pixelGroupColName]
-      pixelGroupData3[, mixed := any(mixed), by = pixelGroupColName]
-    }
+    pixelGroupColNameChar <- paste0(pixelGroupColName, "Char")
+    set(pixelGroupData3, NULL, pixelGroupColNameChar,
+        as.character(pixelGroupData3[[pixelGroupColName]]))
+    pixelGroupData3[eval(mixedType2Condition), mixed := TRUE, by = pixelGroupColNameChar]
+    pixelGroupData3[, mixed := any(mixed), by = pixelGroupColNameChar]
+    # pixelGroupData3[eval(mixedType2Condition), mixed := TRUE, by = pixelGroupColName]
+    # pixelGroupData3[, mixed := any(mixed), by = pixelGroupColName]
 
     setorderv(pixelGroupData3, cols = c(pixelGroupColName, "speciesProportion"), order = -1L)
     set(pixelGroupData3, NULL, "speciesProportion", NULL)
     set(pixelGroupData3, NULL, "Type", NULL)
+    set(pixelGroupData3, NULL, pixelGroupColNameChar, NULL)
+
+
     pixelGroupData3 <- pixelGroupData3[, .SD[1], by = pixelGroupColName] ## sp. w/ highest prop. per pixelGroup
     pixelGroupData3[mixed == TRUE, speciesCode := "Mixed"]
     setnames(pixelGroupData3, "speciesCode", "leading")
     set(pixelGroupData3, NULL, "leading", factor(pixelGroupData3[["leading"]]))
-  } else {
-    stop("invalid mixedType! Must be one of '1' or '2'.")
   }
 
-  if ("pixelIndex" %in% colnames(pixelGroupData3)) { #(!any(duplicated(pixelGroupData3[[pixelGroupColName]]))) {
+  if ("pixelIndex" %in% colnames(pixelGroupData3)) {
+    # (!any(duplicated(pixelGroupData3[[pixelGroupColName]]))) {
     if (!is.factor(pixelGroupData3[["leading"]])) {
       pixelGroupData3[["leading"]] <- factor(pixelGroupData3[["leading"]])
     }
 
-    vegTypeMap <- raster(pixelGroupMap)
+    vegTypeMap <- rasterRead(pixelGroupMap)
+    names(vegTypeMap) <- names(rasterRead())
 
     vegTypeMap[pixelGroupData3[["pixelIndex"]]] <- pixelGroupData3[["leading"]]
-    levels(vegTypeMap) <- data.frame(ID = seq_along(levels(pixelGroupData3[["leading"]])),
-                                     species = levels(pixelGroupData3[["leading"]]),
-                                     stringsAsFactors = TRUE)
+    levels(vegTypeMap) <- data.frame(
+      ID = seq_along(levels(pixelGroupData3[["leading"]])),
+      species = levels(pixelGroupData3[["leading"]]),
+      stringsAsFactors = TRUE
+    )
   } else {
-    if (is.factor(pixelGroupData3[["initialEcoregionCode"]])) {
-      f <- pixelGroupData3[["initialEcoregionCode"]]
-      pixelGroupData3[["initialEcoregionCode"]] <- as.numeric(levels(f))[f]
+    if (is.factor(pixelGroupData3[[pixelGroupColName]])) {
+      f <- pixelGroupData3[[pixelGroupColName]]
+      pixelGroupData3[[pixelGroupColName]] <- as.numeric(levels(f))[f]
     }
 
     vegTypeMap <- rasterizeReduced(pixelGroupData3, pixelGroupMap, "leading", pixelGroupColName)
   }
 
   if (missing(colors)) {
-    colors <- if (!"Mixed" %in% sppEquiv[[sppEquivCol]])
+    colors <- if (mixedType > 0 && vegLeadingProportion > 0) {
       sppColors(sppEquiv, sppEquivCol, newVals = "Mixed", palette = "Accent")
-    else
+    } else {
       sppColors(sppEquiv, sppEquivCol, palette = "Accent")
+    }
   }
 
-  levels(vegTypeMap) <- cbind(levels(vegTypeMap)[[1]],
-                              colors = colors[match(levels(vegTypeMap)[[1]][[2]], names(colors))],
-                              stringsAsFactors = FALSE)
-  setColors(vegTypeMap, n = length(colors)) <- levels(vegTypeMap)[[1]][, "colors"]
+  assertSppVectors(sppEquiv = sppEquiv, sppEquivCol = sppEquivCol, sppColorVect = colors)
+
+  rasLevels <- levels(vegTypeMap)[[1]]
+  if (!is.null(dim(rasLevels))) {
+    levels(vegTypeMap) <- cbind(
+      rasLevels,
+      colors = colors[match(levels(vegTypeMap)[[1]][[2]], names(colors))],
+      stringsAsFactors = FALSE
+    )
+    if (is(vegTypeMap, "RasterLayer")) {
+      setColors(vegTypeMap, n = length(colors)) <- levels(vegTypeMap)[[1]][, "colors"]
+    } else {
+      temp <- levels(vegTypeMap)[[1]]
+      rasColors <- data.table(col = colors, values = names(colors))
+      rasColors <- rasColors[temp, on = "values"]
+      setcolorder(rasColors, "id")
+      rasColors[, values := NULL]
+      coltab(vegTypeMap) <- rasColors
+    }
+  }
 
   if (isTRUE(doAssertion)) {
-    if (sum(!is.na(vegTypeMap[])) < 100)
+    if (sum(!is.na(vegTypeMap[])) < 100) {
       ids <- sample(which(!is.na(vegTypeMap[])), sum(!is.na(vegTypeMap[])), replace = FALSE)
-    else
+    } else {
       ids <- sample(which(!is.na(vegTypeMap[])), 100, replace = FALSE)
+    }
 
     pgs <- pixelGroupMap[][ids]
     dups <- duplicated(pgs)
@@ -509,7 +820,8 @@ vegTypeMapGenerator.data.table <- function(x, pixelGroupMap, vegLeadingProportio
       pgs <- pgs[!dups]
       ids <- ids[!dups]
     }
-    leadingTest <- factorValues2(vegTypeMap, vegTypeMap[ids], att = 2)
+
+    leadingTest <- factorValues2(vegTypeMap, vegTypeMap[][ids], att = 2)
     names(pgs) <- leadingTest
     pgTest <- pixelGroupData[get(pixelGroupColName) %in% pgs]
     whNA <- unique(unlist(sapply(pgTest, function(xx) which(is.na(xx)))))
@@ -517,26 +829,51 @@ vegTypeMapGenerator.data.table <- function(x, pixelGroupMap, vegLeadingProportio
     pgs <- pgs[!pgs %in% whNAPG]
     pgTest <- pgTest[!whNA]
     pgTest[, Type := equivalentName(speciesCode, sppEquiv, "Type")]
-    if (mixedType == 1) {
-      pgTest2 <- pgTest[, list(mixed = all(speciesProportion < vegLeadingProportion),
-                               leading = speciesCode[which.max(speciesProportion)]),
-                        by = pixelGroupColName]
+
+    if (mixedType == 0) {
+      pgTest2 <- pgTest[,
+        list(leading = speciesCode[which.max(speciesProportion)]),
+        by = pixelGroupColName
+      ]
+      out <- pgTest2
+    } else if (mixedType == 1) {
+      pgTest2 <- pgTest[,
+        list(
+          mixed = all(speciesProportion < vegLeadingProportion),
+          leading = speciesCode[which.max(speciesProportion)]
+        ),
+        by = pixelGroupColName
+      ]
       out <- pgTest2[mixed == TRUE, leading := "Mixed"]
     } else if (mixedType == 2) {
-      pgTest2 <- pgTest[, list(mixed = eval(mixedType2Condition),
-                               leading = speciesCode[which.max(speciesProportion)]),
-                        by = pixelGroupColName]
-      pgTest2[, mixed := any(mixed), by = pixelGroupColName]
+
+      # pixelGroupColNameChar <- paste0(pixelGroupColName, "Char")
+      set(pgTest, NULL, pixelGroupColNameChar,
+          as.character(pgTest[[pixelGroupColName]]))
+
+      pgTest2 <- pgTest[, list(
+        mixed = eval(mixedType2Condition),
+        leading = speciesCode[which.max(speciesProportion)],
+        "pixelGroupColNameCustom" = get(pixelGroupColName) # is renamed below
+      ),
+      by = pixelGroupColNameChar
+      ]
+
+      pgTest2[, mixed := any(mixed), by = pixelGroupColNameChar]
       pgTest2[mixed == TRUE, leading := "Mixed"]
       pgTest2 <- pgTest2[!duplicated(pgTest2)]
+
+      setnames(pgTest2, old = "pixelGroupColNameCustom", new = pixelGroupColName)
+      set(pgTest2, NULL, pixelGroupColNameChar, NULL)
       out <- pgTest2
-    } ## TODO: make sure mixedType = 0 works!! currently not implemented
+    }
 
     length(unique(out[[pixelGroupColName]]))
     length(pgs %in% unique(pgTest2[[pixelGroupColName]]))
     pgs2 <- pgs[pgs %in% unique(pgTest2[[pixelGroupColName]])]
-    if (!isTRUE(all(setkeyv(pgTest2, pixelGroupColName)[["leading"]] == names(pgs)[order(pgs)])))
+    if (!isTRUE(all(setkeyv(pgTest2, pixelGroupColName)[["leading"]] == names(pgs)[order(pgs)]))) {
       stop("The vegTypeMap is incorrect. Please debug LandR::vegTypeMapGenerator")
+    }
   }
 
   return(vegTypeMap)
@@ -556,9 +893,9 @@ vegTypeMapGenerator.data.table <- function(x, pixelGroupMap, vegLeadingProportio
 #'
 #' @param year which year's layers should be retrieved? One of 2001 (default) or 2011.
 #'
-#' @param knnNamesCol character string indicating the column in \code{sppEquiv}
+#' @param knnNamesCol character string indicating the column in `sppEquiv`
 #'                    containing kNN species names.
-#'                    Default \code{"KNN"} for when \code{sppEquivalencies_CA} is used.
+#'                    Default `"KNN"` for when `sppEquivalencies_CA` is used.
 #'
 #' @template sppEquivCol
 #'
@@ -566,31 +903,55 @@ vegTypeMapGenerator.data.table <- function(x, pixelGroupMap, vegLeadingProportio
 #'               to be considered present in the study area.
 #'               Defaults to 10.
 #'
-#' @param url the source url for the data, passed to \code{\link[reproducible]{prepInputs}}
+#' @param url the source url for the data, default is KNN 2011 dataset
+#' (<https://ftp.maps.canada.ca/pub/nrcan_rncan/Forests_Foret/canada-forests-attributes_attributs-forests-canada/2011-attributes_attributs-2011/>)
 #'
-#' @param ... Additional arguments passed to \code{\link[reproducible]{Cache}}
-#'            and \code{\link{equivalentName}}. Also valid: \code{outputPath}, and \code{studyAreaName}.
+#' @param ... Additional arguments passed to [reproducible::Cache()]
+#'            and [equivalentName()]. Also valid: `outputPath`, and `studyAreaName`.
 #'
 #' @return A raster stack of percent cover layers by species.
 #'
 #' @export
-#' @importFrom magrittr %>%
-#' @importFrom raster ncell raster
-#' @importFrom reproducible Cache .prefix preProcess basename2
-#' @importFrom tools file_path_sans_ext
-#' @importFrom utils capture.output untar
-loadkNNSpeciesLayers <- function(dPath, rasterToMatch, studyArea, sppEquiv, year = 2001,
-                                 knnNamesCol = "KNN", sppEquivCol, thresh = 10, url, ...) {
-  stopifnot(requireNamespace("RCurl", quietly = TRUE) && requireNamespace("XML", quietly = TRUE))
+loadkNNSpeciesLayers <- function(
+  dPath,
+  rasterToMatch = NULL,
+  studyArea = NULL,
+  sppEquiv,
+  year = 2001,
+  knnNamesCol = "KNN",
+  sppEquivCol = "Boreal",
+  thresh = 10,
+  url = NULL,
+  ...
+) {
+  rcurl <- requireNamespace("RCurl", quietly = TRUE)
+  xml <- requireNamespace("XML", quietly = TRUE)
+  if (!rcurl || !xml) {
+    stop(
+      "Suggested packages 'RCurl' and 'XML' required to download kNN species layers.\n",
+      "Install using `install.packages(c('RCurl', 'XML'))`."
+    )
+  }
 
   dots <- list(...)
   oPath <- if (!is.null(dots$outputPath)) dots$outputPath else dPath
 
-  sppEquivalencies_CA <- get(data("sppEquivalencies_CA", package = "LandR",
-                                  envir = environment()), inherits = FALSE)
+  sppEquivalencies_CA <- get(
+    data("sppEquivalencies_CA", package = "LandR", envir = environment()),
+    inherits = FALSE
+  )
 
   if ("shared_drive_url" %in% names(dots)) {
     shared_drive_url <- dots[["shared_drive_url"]]
+  }
+
+  if (missing(sppEquiv)) {
+    message(
+      "sppEquiv argument is missing, using LandR::sppEquivalencies_CA, with ",
+      sppEquivCol,
+      " column (taken from sppEquivCol arg value)"
+    )
+    sppEquiv <- sppEquivalencies_CA[get(sppEquivCol) != ""]
   }
 
   sppEquiv <- sppEquiv[, lapply(.SD, as.character)]
@@ -607,23 +968,33 @@ loadkNNSpeciesLayers <- function(dPath, rasterToMatch, studyArea, sppEquiv, year
     cachePath <- getOption("reproducible.cachePath")
   }
 
+  if (is.null(url)) {
+    url <- paste0(
+      "https://ftp.maps.canada.ca/pub/nrcan_rncan/Forests_Foret/",
+      "canada-forests-attributes_attributs-forests-canada/2011-",
+      "attributes_attributs-2011/"
+    )
+  }
+
   ## get all online file names
-  if (RCurl::url.exists(url)) {   ## ping the website first
+  if (suppressWarnings(RCurl::url.exists(url))) {
+    ## ping the website first
     ## is it a google drive url?
     if (grepl("drive.google.com", url)) {
       if (requireNamespace("googledrive", quietly = TRUE)) {
-        fileURLs <- googledrive::with_drive_quiet(
-          googledrive::drive_link(
-            googledrive::drive_ls(url, shared_drive = googledrive::as_id(shared_drive_url))
-          )
-        )
+        fileURLs <- googledrive::with_drive_quiet(googledrive::drive_link(googledrive::drive_ls(
+          url,
+          shared_drive = googledrive::as_id(shared_drive_url)
+        )))
         fileNames <- googledrive::with_drive_quiet(googledrive::drive_ls(url)$name)
         names(fileURLs) <- fileNames
       } else {
         stop("package 'googledrive' needs to be installed to access google drive files.")
       }
     } else {
-      fileURLs <- RCurl::getURL(url, dirlistonly = TRUE, .opts = list(followlocation = TRUE))
+      fileURLs <- suppressWarnings({
+        RCurl::getURL(url, dirlistonly = TRUE, .opts = list(followlocation = TRUE))
+      }) ## WARNING: partial argument match of 'length' to 'length.out'
       fileNames <- XML::getHTMLLinks(fileURLs)
     }
     fileNames <- grep("(Species|SpeciesGroups)_.*\\.tif$", fileNames, value = TRUE)
@@ -631,39 +1002,47 @@ loadkNNSpeciesLayers <- function(dPath, rasterToMatch, studyArea, sppEquiv, year
     ## for offline work or when website is not reachable try making these names
     ## with "wild cards"
     url <- NULL
-    fileNames <- paste0("NFI_MODIS250m_", year, "_kNN_Species_",
-                        unique(sppEquivalencies_CA$KNN), "_v1.tif")
+    fileNames <- paste0(
+      "NFI_MODIS250m_",
+      year,
+      "_kNN_Species_",
+      unique(sppEquivalencies_CA$KNN),
+      "_v1.tif"
+    )
     fileNames <- fileNames[!grepl("Species__v1", fileNames)]
   }
 
   ## get all kNN species - names only
-  allSpp <- fileNames %>%
-    sub("_v1\\.tif", "", .) %>%
-    sub(".*(Species|SpeciesGroups)_", "", .)
+  allSpp <- fileNames |> sub("_v1\\.tif", "", x = _) |> sub(".*(Species|SpeciesGroups)_", "", x = _)
 
-  if (getRversion() < "4.0.0") {
-    if (length(allSpp) == 0)
-      stop("Incomplete file list retrieved from server.")
-  } else {
-    stopifnot("Incomplete file list retrieved from server." = length(allSpp) > 1)
-  }
+  stopifnot("Incomplete file list retrieved from server." = length(allSpp) > 1)
 
   ## Make sure spp names are compatible with kNN names
   kNNnames <- if (knnNamesCol %in% colnames(sppEquiv)) {
-    as.character(equivalentName(sppNameVector, sppEquiv, column = knnNamesCol, multi = TRUE))
+    equivalentName(sppNameVector, sppEquiv, column = knnNamesCol, multi = TRUE) |> as.character()
   } else {
-    as.character(equivalentName(sppNameVector, sppEquivalencies_CA,
-                                column = knnNamesCol, multi = TRUE,
-                                searchColumn = sppEquivCol))
+    equivalentName(
+      sppNameVector,
+      sppEquivalencies_CA,
+      column = knnNamesCol,
+      multi = TRUE,
+      searchColumn = sppEquivCol
+    ) |>
+      as.character()
   }
-  sppNameVector <- as.character(equivalentName(sppNameVector, sppEquiv, column = sppEquivCol,
-                                               multi = TRUE))
+  sppNameVector <- equivalentName(sppNameVector, sppEquiv, column = sppEquivCol, multi = TRUE) |>
+    as.character()
 
   ## if there are NA's, that means some species can't be found in kNN database
   if (any(is.na(kNNnames))) {
-    warning(paste0("Can't find ", sppNameVector[is.na(kNNnames)], " in `sppEquiv$",
-                   knnNamesCol, ".\n",
-                   "Will use remaining matching species, but check if this is correct."))
+    warning(paste0(
+      "Can't find ",
+      sppNameVector[is.na(kNNnames)],
+      " in `sppEquiv$",
+      knnNamesCol,
+      ".\n",
+      "Will use remaining matching species, but check if this is correct."
+    ))
     ## select only available species
     sppNameVector <- sppNameVector[!is.na(kNNnames)]
     kNNnames <- kNNnames[!is.na(kNNnames)]
@@ -679,8 +1058,12 @@ loadkNNSpeciesLayers <- function(dPath, rasterToMatch, studyArea, sppEquiv, year
   ## same as above
   missingKnn <- setdiff(kNNnames, allSpp)
   if (length(missingKnn)) {
-    warning(paste0("Can't find ", paste(missingKnn, collapse = ", "), " in kNN database.\n",
-                   "Will use remaining matching species, but check if this is correct."))
+    warning(paste0(
+      "Can't find ",
+      paste(missingKnn, collapse = ", "),
+      " in kNN database.\n",
+      "Will use remaining matching species, but check if this is correct."
+    ))
     sppNameVector <- sppNameVector[kNNnames %in% allSpp]
     kNNnames <- kNNnames[kNNnames %in% allSpp]
   }
@@ -691,7 +1074,11 @@ loadkNNSpeciesLayers <- function(dPath, rasterToMatch, studyArea, sppEquiv, year
 
   ## define suffix to append to file names
   suffix <- if (basename(cachePath) == "cache") {
-    paste0(as.character(ncell(rasterToMatch)), "px")
+    if (is.null(rasterToMatch)) {
+      ""
+    } else {
+      paste0(as.character(ncell(rasterToMatch)), "px")
+    }
   } else {
     basename(cachePath)
   }
@@ -702,19 +1089,24 @@ loadkNNSpeciesLayers <- function(dPath, rasterToMatch, studyArea, sppEquiv, year
   targetFiles <- sapply(paste0(kNNnames, ".*\\.tif$"), USE.NAMES = FALSE, FUN = function(pat) {
     grep(pat, fileNames, value = TRUE)
   })
-  postProcessedFilenames <- .suffix(targetFiles, suffix = suffix)
+  ## the grep may partially match several species, resulting on a list.
+  targetFiles <- unique(unlist(targetFiles))
+
+  postProcessedFilenames <- .suffix(targetFiles, suffix = suffix) |> gsub("^[.]/", "", x = _)
   postProcessedFilenamesWithStudyAreaName <- if (is.null(dots$studyAreaName)) {
     postProcessedFilenames
   } else {
-    .suffix(postProcessedFilenames, paste0("_", dots$studyAreaName))
+    .suffix(postProcessedFilenames, paste0("_", dots$studyAreaName)) |> gsub("^[.]/", "", x = _)
   }
 
   message("Running prepInputs for ", paste(kNNnames, collapse = ", "))
   if (length(kNNnames) > 15) {
-    message("This looks like a lot of species;",
-            " did you mean to pass only a subset of this to sppEquiv?\n",
-            " You can use the list above to choose species, then select only those rows",
-            " in sppEquiv before passing here.")
+    message(
+      "This looks like a lot of species;",
+      " did you mean to pass only a subset of this to sppEquiv?\n",
+      " You can use the list above to choose species, then select only those rows",
+      " in sppEquiv before passing here."
+    )
   }
 
   if (is.null(url)) {
@@ -727,59 +1119,90 @@ loadkNNSpeciesLayers <- function(dPath, rasterToMatch, studyArea, sppEquiv, year
     }
   }
 
-  speciesLayers <- Cache(Map,
-                         targetFile = targetFiles,
-                         filename2 = postProcessedFilenamesWithStudyAreaName,
-                         url = URLs,
-                         MoreArgs = list(destinationPath = dPath,
-                                         fun = "raster::raster",
-                                         studyArea = studyArea,
-                                         rasterToMatch = rasterToMatch,
-                                         method = "bilinear",
-                                         datatype = "INT2U",
-                                         overwrite = TRUE,
-                                         userTags = dots$userTags
-                         ),
-                         prepInputs, quick = c("targetFile", "filename2", "destinationPath"))
+  speciesLayers <- Cache(
+    Map,
+    targetFile = targetFiles,
+    writeTo = postProcessedFilenamesWithStudyAreaName,
+    url = URLs,
+    MoreArgs = list(
+      destinationPath = dPath,
+      # fun = "raster::raster",
+      maskTo = studyArea,
+      to = rasterToMatch,
+      method = "bilinear",
+      datatype = "INT2U",
+      overwrite = TRUE,
+      userTags = dots$userTags
+    ),
+    .functionName = "prepInputs",
+    prepInputs,
+    quick = c("targetFile", "writeTo", "destinationPath")
+  )
 
-  correctOrder <- sapply(unique(kNNnames), function(x) grep(pattern = x, x = targetFiles, value = TRUE))
+  correctOrder <- sapply(unique(kNNnames), function(x) {
+    grep(pattern = x, x = targetFiles, value = TRUE)
+  })
   names(speciesLayers) <- names(correctOrder)[match(correctOrder, targetFiles)]
 
   # remove "no data" first
-  noData <- sapply(speciesLayers, function(xx) is.na(maxValue(xx)))
+  noData <- sapply(speciesLayers, function(xx) is.na(maxFn(xx)))
   if (any(noData)) {
-    message(paste(paste(names(noData)[noData], collapse = " "),
-                  " has no data in this study area; omitting it"))
+    message(paste(
+      paste(names(noData)[noData], collapse = " "),
+      " has no data in this study area; omitting it"
+    ))
     speciesLayers <- speciesLayers[!noData]
   }
 
-  # remove "little data" first
-  layersWdata <- sapply(speciesLayers, function(xx) if (maxValue(xx) < thresh) FALSE else TRUE)
+  # remove "little data" next
+  layersWdata <- sapply(speciesLayers, function(xx) if (maxFn(xx) < thresh) FALSE else TRUE)
   if (sum(!layersWdata) > 0) {
     sppKeep <- names(speciesLayers)[layersWdata]
     if (length(sppKeep)) {
-      message("removing ", sum(!layersWdata), " species because they had <", thresh,
-              " % cover in the study area\n",
-              "  These species are retained (and could be further culled manually, if desired):\n",
-              paste(sppKeep, collapse = " "))
+      message(
+        "removing ",
+        sum(!layersWdata),
+        " species because they had <",
+        thresh,
+        " % cover in the study area\n",
+        "  These species are retained (and could be further culled manually, if desired):\n",
+        paste(sppKeep, collapse = " ")
+      )
     } else {
-      message("no pixels for ", paste(names(layersWdata), collapse = " "),
-              " were found with >=", thresh, " % cover in the study area.",
-              "\n  No species layers were retained. Try lowering the threshold",
-              " to retain species with low % cover")
+      message(
+        "no pixels for ",
+        paste(names(layersWdata), collapse = " "),
+        " were found with >=",
+        thresh,
+        " % cover in the study area.",
+        "\n  No species layers were retained. Try lowering the threshold",
+        " to retain species with low % cover"
+      )
     }
   }
   speciesLayers <- speciesLayers[layersWdata]
   if (!is.null(sppMerge)) {
     if (length(sppMerge) == 0) {
-      lapply(1:length(speciesLayers), function(i, rasters = speciesLayers,
-                                               filenames = postProcessedFilenamesWithStudyAreaName) {
-        writeRaster(rasters[[i]], file.path(oPath, paste0(filenames[i], '.tif')), overwrite = TRUE)
-      })
+      lapply(
+        seq_along(speciesLayers),
+        FUN = function(
+          i,
+          rasters = speciesLayers,
+          filenames = postProcessedFilenamesWithStudyAreaName
+        ) {
+          outFile <- file.path(oPath, paste0(filenames[i], ".tif"))
+          writeRaster(rasters[[i]], outFile, overwrite = TRUE)
+        }
+      )
     } else {
-      speciesLayers <- mergeSppRaster(sppMerge = sppMerge, speciesLayers = speciesLayers,
-                                      sppEquiv = sppEquiv, column = "KNN", suffix = suffix,
-                                      dPath = oPath)
+      speciesLayers <- mergeSppRaster(
+        sppMerge = sppMerge,
+        speciesLayers = speciesLayers,
+        sppEquiv = sppEquiv,
+        column = "KNN",
+        suffix = suffix,
+        dPath = oPath
+      )
     }
   }
   ## Rename species layers - There will be 2 groups -- one
@@ -787,14 +1210,15 @@ loadkNNSpeciesLayers <- function(dPath, rasterToMatch, studyArea, sppEquiv, year
   nameChangeNA <- is.na(nameChanges)
   names(speciesLayers)[!nameChangeNA] <- nameChanges[!nameChangeNA]
 
-  nameChangesNonMerged <- equivalentName(names(speciesLayers)[nameChangeNA],
-                                         sppEquiv, column = sppEquivCol)
+  nameChangesNonMerged <- equivalentName(
+    names(speciesLayers)[nameChangeNA],
+    sppEquiv,
+    column = sppEquivCol
+  )
   names(speciesLayers)[nameChangeNA] <- nameChangesNonMerged
 
-  ## return stack and updated species names vector
-  if (length(speciesLayers)) {
-    stack(speciesLayers)
-  }
+  ## return stack
+  .stack(speciesLayers)
 }
 
 #' Load kNN species layers from online data repository
@@ -810,52 +1234,437 @@ loadkNNSpeciesLayers <- function(dPath, rasterToMatch, studyArea, sppEquiv, year
 #'
 #' @template sppEquiv
 #'
-#' @param knnNamesCol character string indicating the column in \code{sppEquiv}
+#' @param knnNamesCol character string indicating the column in `sppEquiv`
 #'                    containing kNN species names.
-#'                    Default \code{"KNN"} for when \code{sppEquivalencies_CA} is used.
+#'                    Default `"KNN"` for when `sppEquivalencies_CA` is used.
 #'
 #' @template sppEquivCol
 #'
 #' @param thresh the minimum number of pixels where the species must have
-#'               \code{biomass > 0} to be considered present in the study area.
+#'               `biomass > 0` to be considered present in the study area.
 #'               Defaults to 1.
 #'
-#' @param url the source url for the data, passed to \code{\link[reproducible]{prepInputs}}
+#' @param url the source url for the data, passed to [reproducible::prepInputs()]
 #'
-#' @param ... Additional arguments passed to \code{\link[reproducible]{Cache}}
-#'            and \code{\link{equivalentName}}.
+#' @param ... Additional arguments passed to [reproducible::Cache()]
+#'            and [equivalentName()].
 #'
 #' @return A raster stack of percent cover layers by species.
 #'
 #' @export
-#' @importFrom magrittr %>%
-#' @importFrom raster ncell raster
-#' @importFrom reproducible basename2 Cache .prefix preProcess
-#' @importFrom tools file_path_sans_ext
-#' @importFrom utils capture.output untar
 #' @rdname LandR-deprecated
-loadkNNSpeciesLayersValidation <- function(dPath, rasterToMatch, studyArea, sppEquiv,
-                                           knnNamesCol = "KNN", sppEquivCol, thresh = 1, url, ...) {
-  .Deprecated("loadkNNSpeciesLayers",
-              msg = paste("loadkNNSpeciesLayersValidation is deprecated.",
-                          "Please use 'loadkNNSpeciesLayers' and supply URL/year to validation layers."))
+loadkNNSpeciesLayersValidation <- function(
+  dPath,
+  rasterToMatch,
+  studyArea,
+  sppEquiv,
+  knnNamesCol = "KNN",
+  sppEquivCol,
+  thresh = 1,
+  url,
+  ...
+) {
+  .Deprecated(
+    "loadkNNSpeciesLayers",
+    msg = paste(
+      "loadkNNSpeciesLayersValidation is deprecated.",
+      "Please use 'loadkNNSpeciesLayers' and supply URL/year to validation layers."
+    )
+  )
 
-  loadkNNSpeciesLayers(dPath = dPath, rasterToMatch = rasterToMatch, studyArea = studyArea,
-                       sppEquiv = sppEquiv, year = 2011, knnNamesCol = knnNamesCol,
-                       sppEquivCol = sppEquivCol, thresh = thresh, url = url, ...)
+  loadkNNSpeciesLayers(
+    dPath = dPath,
+    rasterToMatch = rasterToMatch,
+    studyArea = studyArea,
+    sppEquiv = sppEquiv,
+    year = 2011,
+    knnNamesCol = knnNamesCol,
+    sppEquivCol = sppEquivCol,
+    thresh = thresh,
+    url = url,
+    ...
+  )
+}
+
+#' Load SCANFI species layers from online data repository
+#'
+#' @param dPath path to the data directory
+#'
+#' @template rasterToMatch
+#'
+#' @template studyArea
+#'
+#' @template sppEquiv
+#'
+#' @param year which year's layers should be retrieved? One of 2000, 2010, or 2020 (default).
+#'
+#' @param SCANFINamesCol character string indicating the column in `sppEquiv`
+#'                    containing kNN species names.
+#'                    Default `"NFI"` for when `sppEquivalencies_CA` is used.
+#'
+#' @template sppEquivCol
+#'
+#' @param thresh the minimum percent cover a species must have (per pixel)
+#'               to be considered present in the study area.
+#'               Defaults to 10.
+#'
+#' @param url a source url for the data
+#'
+#' @param ... Additional arguments passed to [reproducible::Cache()]
+#'            and [equivalentName()]. Also valid: `outputPath`, and `studyAreaName`.
+#'
+#' @return A raster stack of percent cover layers by species.
+#'
+#' @export
+loadSCANFISpeciesLayers <- function(
+  dPath,
+  rasterToMatch = NULL,
+  studyArea = NULL,
+  sppEquiv,
+  year = 2020,
+  SCANFINamesCol = "SCANFI",
+  sppEquivCol = "SCANFI",
+  thresh = 10,
+  url = NULL,
+  ...
+) {
+  dots <- list(...)
+  oPath <- if (!is.null(dots$outputPath)) dots$outputPath else dPath
+  if (!is.null(dots$to) && missing(studyArea))
+    studyArea <- dots$to
+
+  if (!is.null(dots$to) && missing(rasterToMatch) && reproducible:::isGridded(dots$to))
+    rasterToMatch <- dots$to
+
+  if (!is.null(dots$projectTo) && missing(rasterToMatch) && reproducible:::isGridded(dots$projectTo))
+    rasterToMatch <- dots$projectTo
+
+
+  sppEquivalencies_CA <- get(
+    data("sppEquivalencies_CA", package = "LandR", envir = environment()),
+    inherits = FALSE
+  )
+
+  if (missing(sppEquiv)) {
+    message(
+      "sppEquiv argument is missing, using LandR::sppEquivalencies_CA, with ",
+      sppEquivCol,
+      " column (taken from sppEquivCol arg value)"
+    )
+    sppEquiv <- sppEquivalencies_CA[get(sppEquivCol) != ""]
+  } else {
+    sppEquiv <- sppEquiv[get(sppEquivCol) != ""]
+  }
+
+  sppEquiv <- sppEquiv[, lapply(.SD, as.character)]
+  sppEquiv <- sppEquiv[!is.na(sppEquiv[[sppEquivCol]]), ]
+  sppNameVector <- unique(sppEquiv[[sppEquivCol]])
+  ## remove empty names
+  sppNameVector <- sppNameVector[sppNameVector != ""]
+
+  sppMerge <- unique(sppEquiv[[sppEquivCol]][duplicated(sppEquiv[[sppEquivCol]])])
+  sppMerge <- sppMerge[nzchar(sppMerge)]
+  if ("cachePath" %in% names(dots)) {
+    cachePath <- dots$cachePath
+  } else {
+    cachePath <- getOption("reproducible.cachePath")
+  }
+
+  if (is.null(url)) {
+    if (year == 2000) {
+      url <- "https://drive.google.com/drive/folders/1DPaaZBm74tXJ8ojzkYbDBgMcnz-REpOp"
+    } else if (year == 2010) {
+      url <- "https://drive.google.com/drive/folders/1tRfHa99laVQ_3aoSrcCAgT5CojUVt2HE"
+    } else if (year == 2020) {
+      url <- "https://drive.google.com/drive/folders/1zuHRIDWIzKyWcvcgG-p3bXA0Rek3xmaQ"
+    }
+  }
+
+  driveFiles <- as.data.table(googledrive::with_drive_quiet(googledrive::drive_ls(url)))
+  driveFiles <- driveFiles[grepl("SCANFI_sps", name)] ## selecting just species layers
+  driveFiles <- driveFiles[grep("tif.", name, invert = TRUE)] ## removing .ovr and .aux files
+  fileURLs <- paste0("https://drive.google.com/file/d/", driveFiles$id)
+  fileNames <- c(driveFiles$name)
+  names(fileURLs) <- fileNames
+
+  ## get all SCANFI species - names only
+  allSpp <- fileNames |>
+    sub("SCANFI_sps_", "", x = _) |>
+    sub(paste0("_S_", year, "_v1_1.tif"), "", x = _)
+
+  stopifnot("Incomplete file list retrieved from server." = length(allSpp) > 1)
+
+  ## Make sure spp names are compatible with SCANFI names
+  SCANFInames <- if (SCANFINamesCol %in% colnames(sppEquiv)) {
+    equivalentName(sppNameVector, sppEquiv, column = SCANFINamesCol, multi = TRUE) |> as.character()
+  } else {
+    equivalentName(
+      sppNameVector,
+      sppEquivalencies_CA,
+      column = SCANFINamesCol,
+      multi = TRUE,
+      searchColumn = sppEquivCol
+    ) |>
+      as.character()
+  }
+  sppNameVector <- equivalentName(sppNameVector, sppEquiv, column = sppEquivCol, multi = TRUE) |>
+    as.character()
+
+  ## if there are NA's, that means some species can't be found in kNN database
+  if (any(is.na(SCANFInames))) {
+    warning(paste0(
+      "Can't find ",
+      sppNameVector[is.na(SCANFInames)],
+      " in `sppEquiv$",
+      SCANFINamesCol,
+      ".\n",
+      "Will use remaining matching species, but check if this is correct."
+    ))
+    ## select only available species
+    sppNameVector <- sppNameVector[!is.na(SCANFInames)]
+    SCANFInames <- SCANFInames[!is.na(SCANFInames)]
+  }
+
+  emptySppNames <- SCANFInames == ""
+  if (any(emptySppNames)) {
+    ## select only available species
+    SCANFInames <- SCANFInames[!emptySppNames]
+    sppNameVector <- sppNameVector[!emptySppNames]
+  }
+
+  ## same as above
+  whInSCANFI <- sapply(SCANFInames, grep, x = allSpp)
+  missingSCANFI <- setdiff(SCANFInames, names(whInSCANFI))
+  # missingSCANFI <- setdiff(SCANFInames, allSpp)
+  if (length(missingSCANFI)) {
+    warning(paste0(
+      "Can't find ",
+      paste(missingSCANFI, collapse = ", "),
+      " in SCANFI database.\n",
+      "Will use remaining matching species, but check if this is correct."
+    ))
+    sppNameVector <- sppNameVector[SCANFInames %in% allSpp]
+    SCANFInames <- SCANFInames[SCANFInames %in% allSpp]
+  }
+
+  if (!length(SCANFInames)) {
+    stop("None of the selected species were found in the SCANFI layers")
+  }
+
+  ## define suffix to append to file names
+  suffix <- if (basename(cachePath) == "cache") {
+    if (is.null(rasterToMatch)) {
+      ""
+    } else {
+      paste0(as.character(ncell(rasterToMatch)), "px")
+    }
+  } else {
+    if (is.null(dots$studyAreaName) || basename(cachePath) != dots$studyAreaName) {
+      basename(cachePath)
+    } else {
+      NULL ## will add studyAreaName below, so don't also add it here
+    }
+  }
+  suffix <- ifelse(is.null(suffix), "", paste0("_", suffix))
+
+  ## select which targetFiles to extract
+  ## use sapply to preserve pattern order
+  targetFiles <- sapply(
+    paste0("SCANFI_sps_", SCANFInames, "_S_", year, "_v1_1.tif"),
+    USE.NAMES = FALSE,
+    FUN = function(pat) {
+      grep(pat, fileNames, value = TRUE)
+    }
+  )
+  ## the grep may partially match several species, resulting on a list.
+  targetFiles <- unique(unlist(targetFiles))
+
+  postProcessedFilenames <- .suffix(targetFiles, suffix = suffix) |> gsub("^[.]/", "", x = _)
+  postProcessedFilenamesWithStudyAreaName <- if (is.null(dots$studyAreaName)) {
+    postProcessedFilenames
+  } else {
+    .suffix(postProcessedFilenames, paste0("_", dots$studyAreaName)) |> gsub("^[.]/", "", x = _)
+  }
+
+  message("Running prepInputs for ", paste(SCANFInames, collapse = ", "))
+  if (length(SCANFInames) > 15) {
+    message(
+      "This looks like a lot of species;",
+      " did you mean to pass only a subset of this to sppEquiv?\n",
+      " You can use the list above to choose species, then select only those rows",
+      " in sppEquiv before passing here."
+    )
+  }
+
+  URLs <- fileURLs[targetFiles]
+
+  speciesLayers <- Map(
+    function(tf, url, outFile) {
+      prepInputs(url = url, to = rasterToMatch, destinationPath = dPath,
+                 method = "bilinear", writeTo = outFile, overwrite = TRUE)
+    },
+    tf = file.path(dPath, targetFiles),
+    url = URLs,
+    outFile = file.path(oPath, postProcessedFilenamesWithStudyAreaName)
+  ) |>
+    Cache(.functionName = "prepInputs_speciesLayers")
+
+
+
+  # if (is.null(studyArea) && is.null(rasterToMatch)) {
+  #   speciesLayers <- Map(
+  #     function(tf, url, outFile) {
+  #       if (!file.exists(tf)) {
+  #         id <- sub(".*?/d/([a-zA-Z0-9_-]+).*", "\\1", url)
+  #         googledrive::drive_download(googledrive::as_id(id), path = tf, overwrite = TRUE)
+  #       }
+  #       r <- terra::rast(tf)
+  #       terra::writeRaster(r, outFile, overwrite = TRUE)
+  #       return(rast(outFile))
+  #     },
+  #     tf = targetFiles,
+  #     url = URLs,
+  #     outFile = file.path(dPath, postProcessedFilenamesWithStudyAreaName)
+  #   ) |>
+  #     Cache()
+  # } else {
+  #   speciesLayers <- Map(
+  #     function(tf, url, outFile) {
+  #       if (!file.exists(tf)) {
+  #         id <- sub(".*?/d/([a-zA-Z0-9_-]+).*", "\\1", url)
+  #         googledrive::drive_download(googledrive::as_id(id), path = tf, overwrite = TRUE)
+  #       }
+  #       r <- terra::rast(tf)
+  #       r_resampled <- postProcess(r, rasterToMatch, method = "bilinear", writeTo = outFile) |>
+  #         suppressWarningsSpecific("method is bilinear")
+  #
+  #       return(r_resampled)
+  #     },
+  #     tf = file.path(dPath, targetFiles),
+  #     url = URLs,
+  #     outFile = file.path(oPath, postProcessedFilenamesWithStudyAreaName)
+  #   ) |>
+  #     Cache()
+  # }
+
+  ## appending file name structure to eliminate double matches for subspecies:
+  SCANFInames2 <- paste0("SCANFI_sps_", SCANFInames, "_S_", year, "_v1_1.tif")
+  correctOrder <- sapply(unique(SCANFInames2), function(x) {
+    grep(pattern = x, x = targetFiles, value = TRUE)
+  })
+  names(speciesLayers) <- names(correctOrder)[match(correctOrder, targetFiles)]
+  names(speciesLayers) <- gsub(paste0("_?S_?", year, "_?v1_?1.tif"), "", names(speciesLayers))
+  names(speciesLayers) <- gsub("SCANFI_?sps_?", "", names(speciesLayers))
+
+  layerNames <- names(speciesLayers)
+
+  ## converting to a stack because global() is much faster than sapply over the list
+  speciesLayers <- terra::rast(speciesLayers)
+  maxs <- terra::global(speciesLayers, "max", na.rm = TRUE)
+
+  speciesLayers <- as.list(speciesLayers)
+  names(speciesLayers) <- layerNames
+
+  ## remove "no data" first
+  noData <- is.na(maxs)
+  if (any(noData)) {
+    message(paste(
+      paste(names(noData)[noData], collapse = " "),
+      " has no data in this study area; omitting it"
+    ))
+    speciesLayers <- speciesLayers[[!noData]]
+  }
+
+  ## remove "little data" next
+  layersWdata <- ifelse(maxs > thresh, TRUE, FALSE)
+  if (sum(!layersWdata) > 0) {
+    sppKeep <- names(speciesLayers)[layersWdata]
+    if (length(sppKeep)) {
+      message(
+        "removing ",
+        sum(!layersWdata),
+        " species because they had <",
+        thresh,
+        " % cover in the study area\n",
+        "  These species are retained (and could be further culled manually, if desired):\n",
+        paste(sppKeep, collapse = " ")
+      )
+    } else {
+      message(
+        "no pixels for ",
+        paste(names(layersWdata), collapse = " "),
+        " were found with >=",
+        thresh,
+        " % cover in the study area.",
+        "\n  No species layers were retained. Try lowering the threshold",
+        " to retain species with low % cover"
+      )
+    }
+  }
+
+  speciesLayers <- speciesLayers[layersWdata]
+  if (!is.null(sppMerge)) {
+    if (length(sppMerge) == 0) {
+      lapply(
+        seq_along(speciesLayers),
+        FUN = function(
+          i,
+          rasters = speciesLayers,
+          filenames = postProcessedFilenamesWithStudyAreaName
+        ) {
+          outFile <- file.path(oPath, paste0(filenames[i]))
+          if (!file.exists(outFile)) {
+            writeRaster(rasters[[i]], outFile, overwrite = TRUE)
+            message("Wrote file: ", outFile)
+          } else {
+            message("Skipped file: ", outFile, " (already exists)")
+          }
+        }
+      )
+    } else {
+      speciesLayers <- mergeSppRaster(
+        sppMerge = sppMerge,
+        speciesLayers = speciesLayers,
+        sppEquiv = sppEquiv,
+        column = "SCANFI",
+        suffix = suffix,
+        dPath = oPath
+      )
+    }
+  }
+
+  ## Rename species layers - There will be 2 groups -- one
+  nameChanges <- equivalentName(names(speciesLayers), sppEquiv, column = sppEquivCol)
+  nameChangeNA <- is.na(nameChanges)
+  names(speciesLayers)[!nameChangeNA] <- nameChanges[!nameChangeNA]
+
+  nameChangesNonMerged <- equivalentName(
+    names(speciesLayers)[nameChangeNA],
+    sppEquiv,
+    column = sppEquivCol
+  )
+  names(speciesLayers)[nameChangeNA] <- nameChangesNonMerged
+
+  ## return stack
+  .stack(speciesLayers)
 }
 
 #' Function to sum rasters of species layers
 #'
-#' @param speciesLayers stack of species layers rasters
+#' @template speciesLayers
 #' @param layersToSum names/indices of layers to be summed - optional
 #' @param filenameToSave file path to save output raster
 #' @param newLayerName name of the output raster layer
 #'
 #' @export
-#' @importFrom raster calc stack writeRaster
 sumRastersBySpecies <- function(speciesLayers, layersToSum, filenameToSave, newLayerName) {
-  out <- raster::calc(raster::stack(speciesLayers[layersToSum]), sum)
+  speciesLayersStk <- .stack(speciesLayers[layersToSum])
+  if (is(speciesLayersStk, "SpatRaster")) {
+    out <- sum(speciesLayersStk)
+  } else {
+    out <- raster::calc(speciesLayersStk, sum)
+  }
+
   names(out) <- newLayerName
   writeRaster(out, filename = filenameToSave, datatype = "INT2U", overwrite = TRUE)
   out # Work around for Cache
@@ -871,21 +1680,24 @@ sumRastersBySpecies <- function(speciesLayers, layersToSum, filenameToSave, newL
 #' @param highQualityStack      high quality list/stack of rasters
 #'                              (will be used preferentially)
 #' @param lowQualityStack       low quality list/stack of rasters
-#'                              (will be used to fill \code{NA}s in \code{highQualityStack})
+#'                              (will be used to fill `NA`s in `highQualityStack`)
 #' @param outputFilenameSuffix  file suffix to save raster if there was overlaying.
-#'                              Defaults to \code{"overlay"}.
-#' @param destinationPath       directory for saved rasters
+#'                              Defaults to `"overlay"`.
+#' @template destinationPath
 #'
 #' @export
-#' @importFrom data.table data.table
-#' @importFrom quickPlot layerNames
-#' @importFrom raster ncell res stack
-overlayStacks <- function(highQualityStack, lowQualityStack, outputFilenameSuffix = "overlay",
-                          destinationPath) {
+overlayStacks <- function(
+  highQualityStack,
+  lowQualityStack,
+  outputFilenameSuffix = "overlay",
+  destinationPath
+) {
   ## check if there are any layers/values in the lowQualityStack
   ## if not return the HQ one
-  if (class(lowQualityStack) != "RasterStack" &
-      all(is.na(getValues(lowQualityStack)))) {
+  if (
+    !(is(lowQualityStack, "RasterStack") || is(lowQualityStack, "SpatRaster")) &&
+      all(is.na(lowQualityStack[]))
+  ) {
     highQualityStack
   } else {
     ## check if HQ resolution > LQ resolutions
@@ -893,103 +1705,140 @@ overlayStacks <- function(highQualityStack, lowQualityStack, outputFilenameSuffi
       ncell(highQualityStack) * prod(res(highQualityStack))
 
     ## make table of species layers in HQ and LQ
-    dt1 <- data.table(SPP = layerNames(highQualityStack), HQ = layerNames(highQualityStack))
-    dt2 <- data.table(SPP = layerNames(lowQualityStack), LQ = layerNames(lowQualityStack))
-    setkey(dt1, SPP); setkey(dt2, SPP)
+    dt1 <- data.table(SPP = names(highQualityStack), HQ = names(highQualityStack))
+    dt2 <- data.table(SPP = names(lowQualityStack), LQ = names(lowQualityStack))
+    setkey(dt1, SPP)
+    setkey(dt2, SPP)
     dtj <- merge(dt1, dt2, all = TRUE)
     dtj[, c("HQ", "LQ") := list(!is.na(HQ), !is.na(LQ))]
 
     ## check which layers have species info in HQ and LQ
-    #dtj[, HQ := any(!is.na(highQualityStack[[SPP]][])), by = 1:nrow(dtj)] #nolint
-    #dtj[, LQ := any(!is.na(lowQualityStack[[SPP]][])), by = 1:nrow(dtj)] #nolint
+    # dtj[, HQ := any(!is.na(highQualityStack[[SPP]][])), by = 1:nrow(dtj)] #nolint
+    # dtj[, LQ := any(!is.na(lowQualityStack[[SPP]][])), by = 1:nrow(dtj)] #nolint
 
     stackRas <- list()
-    for (x in seq(nrow(dtj))) {
-      stackRas[[x]] <- dtj[x, .overlay(SPP, HQ, LQ, hqLarger = hqLarger,
-                                       highQualityStack = highQualityStack,
-                                       lowQualityStack = lowQualityStack,
-                                       outputFilenameSuffix = outputFilenameSuffix,
-                                       destinationPath = destinationPath)]
+    for (x in seq_len(nrow(dtj))) {
+      stackRas[[x]] <- dtj[
+        x,
+        .overlay(
+          SPP,
+          HQ,
+          LQ,
+          hqLarger = hqLarger,
+          highQualityStack = highQualityStack,
+          lowQualityStack = lowQualityStack,
+          outputFilenameSuffix = outputFilenameSuffix,
+          destinationPath = destinationPath
+        )
+      ]
     }
     names(stackRas) <- dtj$SPP
 
-    stack(stackRas)
+    .stack(stackRas)
   }
 }
 
 #' Overlaying function
 #'
-#' Used internally in \code{overlayStacks}. Function to be applied to each row
-#' of a \code{data.table} containing information of whether the species layer
+#' Used internally in `overlayStacks`. Function to be applied to each row
+#' of a `data.table` containing information of whether the species layer
 #' exists in the HQ and LQ data.
 #' Only overlays if data exists in both layers, otherwise returns the layer with data.
 #'
 #' @inheritParams overlayStacks
-#' @param SPP \code{data.table} column of species layer name
-#' @param HQ \code{data.table} column of whether \code{SPP} is present in HQ layers
-#' @param LQ \code{data.table} column of whether \code{SPP} is present in LQ layers
+#' @param SPP `data.table` column of species layer name
+#' @param HQ `data.table` column of whether `SPP` is present in HQ layers
+#' @param LQ `data.table` column of whether `SPP` is present in LQ layers
 #'
-#' @importFrom gdalUtilities gdalwarp
-#' @importFrom raster compareRaster crs extent filename res projectExtent raster
-#' @importFrom raster writeRaster xmax xmin ymax ymin
 #' @keywords internal
-.overlay <- function(SPP, HQ, LQ, hqLarger, highQualityStack, lowQualityStack, #nolint
-                     outputFilenameSuffix = "overlay", destinationPath) {
+.overlay <- function(
+  SPP,
+  HQ,
+  LQ,
+  hqLarger,
+  highQualityStack,
+  lowQualityStack, #nolint
+  outputFilenameSuffix = "overlay",
+  destinationPath
+) {
   ## if HQ & LQ have data, pool
-  if (HQ & LQ) {
+  if (HQ && LQ) {
     ## check equality of raster attributes and correct if necessary
-    if (!all(
-      isTRUE(all.equal(extent(lowQualityStack), extent(highQualityStack))),
-      isTRUE(all.equal(crs(lowQualityStack), crs(highQualityStack))),
-      isTRUE(all.equal(res(lowQualityStack), res(highQualityStack))))) {
-      message("  ", SPP, " extents, or resolution, or projection did not match; ",
-              "using gdalwarp to make them overlap")
-      LQRastName <- basename(tempfile(fileext = ".tif"))
-      if (!nzchar(filename(lowQualityStack[[SPP]]))) {
+    if (
+      !all(
+        isTRUE(all.equal(ext(lowQualityStack), ext(highQualityStack))),
+        isTRUE(all.equal(crs(lowQualityStack), crs(highQualityStack))),
+        isTRUE(all.equal(res(lowQualityStack), res(highQualityStack)))
+      )
+    ) {
+      message(
+        "  ",
+        SPP,
+        " extents, or resolution, or projection did not match; ",
+        "using gdalwarp to make them overlap"
+      )
+      if (!nzchar(Filenames(lowQualityStack[[SPP]]))) {
         LQCurName <- basename(tempfile(fileext = ".tif"))
-        lowQualityStack[[SPP]][] <- as.integer(lowQualityStack[[SPP]][])
-        lowQualityStack[[SPP]] <- writeRaster(lowQualityStack[[SPP]],
-                                              filename = LQCurName,
-                                              datatype = "INT2U")
+        lowQualityStack[[SPP]][] <- as.integer(as.vector(lowQualityStack[[SPP]][]))
+
+        NAval <- 65535L
+        lowQualityStack[[SPP]] <- writeRaster(
+          lowQualityStack[[SPP]],
+          filename = LQCurName,
+          datatype = "INT2U",
+          NAflag = NAval
+        )
+        ## NAvals need to be converted back to NAs
+        lowQualityStack[[SPP]] <- .NAvalueFlag(lowQualityStack[[SPP]], NAval)
       }
 
-      LQRastInHQcrs <- projectExtent(lowQualityStack, crs = crs(highQualityStack))
+      LQRastName <- basename(tempfile(fileext = ".tif"))
+      LQRastInHQcrs <- .projectExtent(lowQualityStack, crs = crs(highQualityStack))
+
+      ## create a template raster to use as RTM
+      templateRas <- rast(
+        ext = LQRastInHQcrs,
+        crs = crs(highQualityStack),
+        res = res(highQualityStack)
+      )
+
       # project LQ raster into HQ dimensions
-      gdalwarp(overwrite = TRUE,
-               dstalpha = TRUE,
-               s_srs = as.character(crs(lowQualityStack[[SPP]])),
-               t_srs = as.character(crs(highQualityStack[[SPP]])),
-               multi = TRUE, of = "GTiff",
-               tr = res(highQualityStack),
-               te = c(xmin(LQRastInHQcrs), ymin(LQRastInHQcrs),
-                      xmax(LQRastInHQcrs), ymax(LQRastInHQcrs)),
-               filename(lowQualityStack[[SPP]]), ot = "Byte",
-               LQRastName)
+      ## TODO: moving away from gdal and using postProcess --
+      ## gdal code is kept for now in case edge cases of non-alignment arise
+      # gdalUtilities::gdalwarp(overwrite = TRUE,
+      #                         dstalpha = TRUE,
+      #                         s_srs = crs(lowQualityStack[[SPP]], proj = TRUE),
+      #                         t_srs = crs(highQualityStack[[SPP]], proj = TRUE),
+      #                         multi = TRUE, of = "GTiff",
+      #                         tr = res(highQualityStack),
+      #                         te = c(xmin(LQRastInHQcrs), ymin(LQRastInHQcrs),
+      #                                xmax(LQRastInHQcrs), ymax(LQRastInHQcrs)),
+      #                         .filename(lowQualityStack[[SPP]]), ot = "Byte",
+      #                         LQRastName)
 
-      LQRast <- raster(LQRastName)
-      LQRast[] <- LQRast[]
-      unlink(LQRastName)
+      # LQRast <- eval(parse(text = getOption("reproducible.rasterRead", "terra::rast")))(LQRastName)
+      # LQRast[] <- LQRast[]
+      # ## `terra` imports two layers (?). the second has 255 (NA) everywhere
+      # if (length(names(LQRast)) > 1) {
+      #   LQRast <- LQRast[[1]]
+      # }
+      # LQRast[LQRast[] == 255] <- NA_integer_
+      #
+      # unlink(LQRastName)
+      # try(unlink(LQCurName), silent = TRUE)
 
-      try(unlink(LQCurName), silent = TRUE)
+      ## TODO: postProcess returns NaN values and always tries to mask despite maskWithRTM = FALSE
+      # LQRast <- postProcess(LQRast, rasterToMatch = templateRas,
+      #                         maskWithRTM = FALSE)  ## not working
+      LQRast <- cropInputs(lowQualityStack[[SPP]], rasterToMatch = templateRas)
+      LQRast <- projectInputs(LQRast, rasterToMatch = templateRas, maskWithRTM = FALSE)
 
       if (hqLarger) {
-        tmpHQName <- basename(tempfile(fileext = ".tif"))
-
-        gdalUtilities::gdalwarp(overwrite = TRUE,
-                                dstalpha = TRUE,
-                                s_srs = as.character(crs(highQualityStack[[SPP]])),
-                                t_srs = as.character(crs(highQualityStack[[SPP]])),
-                                multi = TRUE, of = "GTiff",
-                                tr = res(highQualityStack),
-                                te = c(xmin(LQRastInHQcrs), ymin(LQRastInHQcrs),
-                                       xmax(LQRastInHQcrs), ymax(LQRastInHQcrs)),
-                                ot = "Byte",
-                                srcfile = filename(highQualityStack[[SPP]]),
-                                dstfile = tmpHQName)
-        HQRast <- raster(tmpHQName)
-        HQRast[] <- HQRast[]
-        HQRast[HQRast[] == 255] <- NA_integer_
-        unlink(tmpHQName)
+        ## TODO: postProcess returns NaN values and always tries to mask despite maskWithRTM = FALSE
+        # HQRast <- postProcess(HQRast, rasterToMatch = templateRas,
+        #                       maskWithRTM = FALSE)  ## not working
+        HQRast <- cropInputs(highQualityStack[[SPP]], rasterToMatch = templateRas)
+        HQRast <- projectInputs(HQRast, rasterToMatch = templateRas, maskWithRTM = FALSE)
       } else {
         HQRast <- highQualityStack[[SPP]]
       }
@@ -999,18 +1848,30 @@ overlayStacks <- function(highQualityStack, lowQualityStack, outputFilenameSuffi
     }
 
     message("  Writing new, overlaid ", SPP, " raster to disk.")
-    if (!compareRaster(LQRast, HQRast))
+    ## TODO: .compareRas (compareGeom) is less tolerant than st_crs, but projecting
+    ## manually is a pain (we can't use postProcess because it also uses st_crs internally)
+    ## for now use st_crs to compare CRS, but this is unlikely to be the best
+    if (!.compareRas(LQRast, HQRast, stopOnError = FALSE)) {
       stop("Stacks not identical, something is wrong with overlayStacks function.")
+    }
 
-    NAs <- is.na(HQRast[])
+    NAs <- is.na(as.vector(HQRast[]))
 
     ## complete missing HQ data with LQ data
     HQRast[NAs] <- LQRast[][NAs]
-    HQRast <- writeRaster(HQRast, datatype = "INT1U",
-                          filename = file.path(destinationPath,
-                                               paste0(SPP, "_", outputFilenameSuffix, ".tif")),
-                          overwrite = TRUE)
+    NAval <- 65535L
+    HQRast <- writeRaster(
+      HQRast,
+      datatype = "INT2U",
+      filename = file.path(destinationPath, paste0(SPP, "_", outputFilenameSuffix, ".tif")),
+      overwrite = TRUE,
+      NAflag = NAval
+    )
     names(HQRast) <- SPP
+
+    ## NAvals need to be converted back to NAs
+    HQRast <- .NAvalueFlag(HQRast, NAval)
+
     return(HQRast)
   } else {
     ## if only HQ/LQ exist return one of them
@@ -1033,38 +1894,44 @@ overlayStacks <- function(highQualityStack, lowQualityStack, outputFilenameSuffi
 
 #' Merge species percent-cover rasters
 #'
-#' Used internally in \code{overlayStacks}.
+#' Used internally in `overlayStacks`.
 #'
 #' @param sppMerge TODO
-#' @param speciesLayers stack of species layers rasters
+#' @template speciesLayers
 #' @template sppEquiv
 #' @param column TODO
 #' @param dPath destination path TODO
 #' @param suffix TODO
 #' @param ... Additional arguments TODO
 #'
-#' @importFrom raster calc stack writeRaster
-#' @importFrom reproducible .suffix prepInputs
 #' @keywords internal
 mergeSppRaster <- function(sppMerge, speciesLayers, sppEquiv, column, suffix, dPath, ...) {
   stopifnot(!is.null(sppMerge), length(sppMerge) > 0)
 
   ## make sure species names and list names are in the right formats
   names(sppMerge) <- sppMerge
-  sppMerges <- lapply(sppMerge, FUN = function(x) {
-    unique(equivalentName(x, sppEquiv,  column = column, multi = TRUE))
-  })
+  sppMerges <- sapply(
+    sppMerge,
+    FUN = function(x) {
+      unique(equivalentName(x, sppEquiv, column = column, multi = TRUE))
+    },
+    simplify = FALSE
+  )
 
   ## keep species present in the data
-  sppMerges <- lapply(sppMerges, FUN = function(x) x[x %in% names(speciesLayers)])
+  sppMerges <- sapply(sppMerges, FUN = function(x) x[x %in% names(speciesLayers)], simplify = FALSE)
 
-  for (i in seq(length(sppMerges))) {
+  for (i in seq_along(sppMerges)) {
     sumSpecies <- sppMerges[[i]]
     if (length(sumSpecies) > 1) {
       newLayerName <- names(sppMerges)[i]
 
       fname <- .suffix(file.path(dPath, paste0(column, "_", newLayerName, ".tif")), suffix)
-      a <- calc(stack(speciesLayers[sumSpecies]), sum, na.rm = TRUE)
+      if (is(speciesLayers[sumSpecies][1], "Raster")) {
+        a <- calc(stack(speciesLayers[sumSpecies]), sum, na.rm = TRUE)
+      } else {
+        a <- sum(rast(speciesLayers[sumSpecies]), na.rm = TRUE)
+      }
       names(a) <- newLayerName
       a <- writeRaster(a, filename = fname, overwrite = TRUE, ...)
       ## replace spp rasters by the summed one
@@ -1077,57 +1944,58 @@ mergeSppRaster <- function(sppMerge, speciesLayers, sppEquiv, column, suffix, dP
   return(speciesLayers)
 }
 
-#' Rasterize polygons using \code{fasterize}
+#' Rasterize polygons using `fasterize`
 #'
 #' @param sp a shapefile to rasterize
 #' @param raster the template raster to use
 #' @param fieldName the field to use (will be ignored if the shapefile has no fields)
 #'
-#' @return \code{RasterLayer}
+#' @return `RasterLayer`
 #'
 #' @export
-#' @importFrom fasterize fasterize
-#' @importFrom sf st_as_sf
 fasterizeFromSp <- function(sp, raster, fieldName) {
+  .requireNamespace("fasterize", stopOnFALSE = TRUE)
+
   ## check if projections are the same
-  if (!identical(crs(sp), crs(raster)))
+  if (!identical(crs(sp), crs(raster))) {
     stop("fasterize will probably be wrong, as shp and raster projections do not match")
+  }
 
   tempSf <- sf::st_as_sf(sp)
 
   if (all(names(tempSf) == "geometry")) {
     ## if there are no fields, ignore fieldname
     fasterize::fasterize(tempSf, raster)
-  } else
+  } else {
     fasterize::fasterize(tempSf, raster, field = fieldName)
+  }
 }
 
 #' Aggregate a raster
 #'
 #' Uses \pkg{data.table} to perform aggregation calculations, which is faster than
-#' \code{raster::aggregate}.
+#' `raster::aggregate`.
 #'
-#' @param ras \code{RasterLayer} to aggregate
-#' @param newRas \code{RasterLayer} to match
+#' @param ras `RasterLayer` to aggregate
+#' @param newRas `RasterLayer` to match
 #' @param fn function to use to aggregate pixel values
 #'
-#' @return \code{RasterLayer}
+#' @return `RasterLayer`
 #'
 #' @export
-#' @importFrom data.table data.table
-#' @importFrom raster cellFromRowCol raster res rowColFromCell
 aggregateRasByDT <- function(ras, newRas, fn = sum) {
   whNonNA <- which(!is.na(ras[]))
   rc2 <- rowColFromCell(ras, whNonNA)
 
-  if (!all(((res(newRas) / res(ras)) %% 1) == 0))
+  if (!all(((res(newRas) / res(ras)) %% 1) == 0)) {
     stop("The resolutions of the original raster and new raster are not integer multiples")
+  }
 
   disaggregateFactor <- unique(res(newRas) / res(ras))
   dt <- data.table(vals = ras[][whNonNA], ceiling(rc2 / disaggregateFactor))
   dt2 <- dt[, list(vals = fn(vals)), by = c("row", "col")]
   pixels <- cellFromRowCol(newRas, row = dt2$row, col = dt2$col)
-  newRasOut <- raster(newRas)
+  newRasOut <- rasterRead(newRas)
   newRasOut[pixels] <- dt2$vals
   names(newRasOut) <- names(ras)
   newRasOut

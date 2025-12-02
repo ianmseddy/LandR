@@ -8,8 +8,7 @@ calcSeverityB(cohortData, burnedPixelCohortData)
 }
 \arguments{
 \item{cohortData}{A \code{data.table} with columns: \code{pixelGroup}, \code{ecoregionGroup},
-\code{speciesCode}, and optionally \code{age}, \code{B}, \code{mortality}, \code{aNPPAct},
-and \code{sumB}.}
+\code{speciesCode}, and optionally \code{age}, \code{B}, \code{mortality}, \code{aNPPAct}, and \code{sumB}.}
 
 \item{burnedPixelCohortData}{An expanded \code{cohortData} \code{data.table} with pixel-level
 cohort information on burnt pixels and the following (optional) columns:
@@ -19,15 +18,16 @@ cohort information on burnt pixels and the following (optional) columns:
 }
 \value{
 \code{data.table} with columns \code{pixelIndex},
-  \code{pixelGroup} and  \code{severityB}
+\code{pixelGroup} and \code{severityB} (absolute biomass lost)
+and \code{severityPropB} (proportion of biomass lost)
 }
 \description{
 Calculates fire severity as the loss of pre-fire to
-  post-fire biomass.
+post-fire biomass (in absolute and percentual terms).
 }
 \note{
 if \code{burnedPixelCohortData} does not have a \code{B}
-   column, the fire is assumed to be stand replacing (i.e.
-   we assume B to be 0 across all pixels/cohorts in
-   \code{burnedPixelCohortData})
+column, the fire is assumed to be stand replacing (i.e.
+we assume B to be 0 across all pixels/cohorts in
+\code{burnedPixelCohortData})
 }

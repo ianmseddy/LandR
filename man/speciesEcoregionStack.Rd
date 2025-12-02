@@ -2,7 +2,7 @@
 % Please edit documentation in R/ecoregions.R
 \name{speciesEcoregionStack}
 \alias{speciesEcoregionStack}
-\title{Create Stacks of the speciesEcoregion content}
+\title{Create Stacks of the \code{speciesEcoregion} content}
 \usage{
 speciesEcoregionStack(
   ecoregionMap,
@@ -14,18 +14,22 @@ speciesEcoregionStack(
 \item{ecoregionMap}{The \code{ecoregionMap}, a raster of all the unique ecoregion groupings,
 which group together pixels of similar biophysical characteristics.}
 
-\item{speciesEcoregion}{A \code{data.table} with \code{species}-{ecoregion}-specific species
-trait values. Ecoregion refers to "ecolocation", a categorical variable grouping sites with similar
-biophysical characteristics. The table should have at least the following columns: \code{speciesCode} and
+\item{speciesEcoregion}{A \code{data.table} with \code{species}-\code{ecoregion}-specific species trait values.
+Ecoregion refers to "ecolocation", a categorical variable grouping sites with similar biophysical
+characteristics. The table should have at least the following columns: \code{speciesCode} and
 \code{ecoregionGroup}, character representation of species and ecoregion groups respectively,
 \code{maxB} the maximum biomass for the species in a given 'ecoregion', \code{maxANPP} the maximum
-aboveground net primary productivity and \code{SEP} the species establishment probability.}
+aboveground net primary productivity and \code{SEP} the species establishment probability.
+May contain columns \code{inflationFactor}  (used to adjust \code{maxB}) and \code{mANPPproportion}
+(used to calculate \code{maxANPP}).}
 
-\item{columns}{The columns to use in the \code{speciesEcoregion} data.table.
+\item{columns}{The columns to use in the \code{speciesEcoregion} table.
 Default is \code{c("establishprob", "maxB", "maxANPP")}}
 }
+\value{
+list of \code{RasterStack} or \code{SpatRaster} objects
+}
 \description{
-This will output a list of RasterStack objects. Each \code{RasterStack} show
-raster maps of one of the columns listed in \code{columns} and each
-\code{RasterLayer} will be one species.
+Each \code{RasterStack} show raster maps of one of the columns listed in \code{columns}
+and each \code{RasterLayer} will be one species.
 }

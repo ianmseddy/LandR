@@ -15,13 +15,16 @@ prepEcoregions(
 )
 }
 \arguments{
-\item{ecoregionRst}{an optional raster object that could be passed to \code{sim}, representing ecoregions}
+\item{ecoregionRst}{an optional raster object that could be passed to \code{sim},
+representing ecoregions}
 
-\item{ecoregionLayer}{a spatial polygons object representing ecoregions}
+\item{ecoregionLayer}{an \code{sf} polygons object representing ecoregions}
 
 \item{ecoregionLayerField}{optional. The field in \code{ecoregionLayer} that represents ecoregions.}
 
-\item{rasterToMatchLarge}{the \code{rasterToMatchLarge} object from \code{sim}}
+\item{rasterToMatchLarge}{A \code{SpatRaster} object to use as the template for all subsequent
+raster operations (i.e., the one used throughout the simulation).
+\code{rasterToMatchLarge} should correspond to \code{studyAreaLarge} if used.}
 
 \item{rstLCCAdj}{\code{RasterLayer} representing land cover adjusted for non-forest classes}
 
@@ -30,5 +33,5 @@ prepEcoregions(
 \item{cacheTags}{\code{UserTags} to pass to cache}
 }
 \description{
-DESCRIPTION NEEDED
+Prepare ecoregions objects
 }

@@ -1,45 +1,44 @@
 utils::globalVariables(c(
-  "band1"
+  "band1", "colorHex"
 ))
 
 #' Summary plots of leading vegetation types
 #'
-#' Create raster of leading vegetation types and \code{Plot} a bar chart summary
-#' and a vegetation type map. NOTE: plot order will follow \code{colors} order.
+#' Create raster of leading vegetation types and `Plot` a bar chart summary
+#' and a vegetation type map. NOTE: plot order will follow `colors` order.
 #'
-#' @param speciesStack A \code{RasterStack} of percent-cover-by-species layers.
+#' @param speciesStack A `SpatRaster`, `RasterStack` or `RasterBrick`
+#'   of percent-cover-by-species layers.
 #'
-#' @param vtm An optional vegetation type map (\code{RasterLayer}).
-#'            If not supplied, will be produced internally by \code{makeVegTypeMap}.
+#' @param vtm An optional vegetation type map (`RasterLayer` or `SpatRaster`).
+#'            If not supplied, will be produced internally by `makeVegTypeMap`.
 #'
-#' @param vegLeadingProportion The minimum proportion cover required to consider
-#'                             a species to be the "leading" one. Default 0.8.
+#' @template vegLeadingProportion
 #'
 #' @template sppEquiv
 #'
 #' @template sppEquivCol
 #'
-#' @param colors Named vector of colour codes, named using species names. NOTE:
-#'               plot order will follow this order.
+#' @param colors Named vector of colour codes, named using species names.
+#'               NOTE: plot order will follow this order.
 #'
 #' @param title The title to use for the generated plots.
 #'
 #' @author Eliot McIntire
 #' @export
-#' @importFrom data.table data.table setkeyv
-#' @importFrom ggplot2 aes element_blank element_text geom_bar ggplot guide_legend guides
-#' @importFrom ggplot2 scale_fill_manual scale_x_discrete theme
-#' @importFrom pemisc factorValues2
-#' @importFrom quickPlot Plot setColors<-
-#' @importFrom raster factorValues maxValue minValue
-#' @importFrom reproducible Cache
-#' @importFrom stats na.omit
 plotVTM <- function(speciesStack = NULL, vtm = NULL, vegLeadingProportion = 0.8,
                     sppEquiv, sppEquivCol, colors, title = "Leading vegetation types") {
+  if (is(speciesStack, "RasterBrick")) {
+    speciesStack <- raster::stack(speciesStack)
+  }
+
   colorsEN <- equivalentName(names(colors), sppEquiv, "EN_generic_short")
-  colDT <- data.table(cols = colors, species = colorsEN,
-                      speciesOrig = names(colors),
-                      speciesOrigOrder = seq(colors))
+  colDT <- data.table(
+    cols = colors,
+    species = colorsEN,
+    speciesOrig = names(colors),
+    speciesOrigOrder = seq(colors)
+  )
   mixedString <- "Mixed"
   hasMixed <- isTRUE(mixedString %in% names(colors))
   if (hasMixed) {
@@ -53,34 +52,42 @@ plotVTM <- function(speciesStack = NULL, vtm = NULL, vegLeadingProportion = 0.8,
   speciesStack <- speciesStack[[newStackOrder]]
 
   if (is.null(vtm)) {
-    if (!is.null(speciesStack))
-      vtm <- Cache(vegTypeMapGenerator,
-                   x = speciesStack,
-                   vegLeadingProportion = vegLeadingProportion,
-                   mixedType = 2,
-                   sppEquiv = sppEquiv,
-                   sppEquivCol = sppEquivCol,
-                   colors = colors,
-                   doAssertion = getOption("LandR.assertions", TRUE))
-    else
-      stop("plotVTM requires either a speciesStack of percent cover or a",
-           " vegetation type map (vtm).")
+    if (!is.null(speciesStack)) {
+      vtm <- vegTypeMapGenerator(
+        x = speciesStack,
+        vegLeadingProportion = vegLeadingProportion,
+        mixedType = 2,
+        sppEquiv = sppEquiv,
+        sppEquivCol = sppEquivCol,
+        colors = colors,
+        doAssertion = getOption("LandR.assertions", TRUE)
+      ) |>
+        Cache()
+    } else {
+      stop(
+        "plotVTM requires either a speciesStack of percent cover or a vegetation type map (vtm)."
+      )
+    }
   }
 
   ## the ones we want
   sppEquiv <- sppEquiv[!is.na(sppEquiv[[sppEquivCol]]), ]
-  facLevels <- raster::levels(vtm)[[1]]
-  vtmTypes <- as.character(factorValues2(vtm, facLevels$ID, att = 2)) ## 'species', 'Species', 'VALUE'
+  if (is(vtm, "RasterLayer")) {
+    facLevels <- raster::levels(vtm)[[1]]
+  } else {
+    facLevels <- levels(vtm)[[1]]
+  }
+  vtmTypes <- as.character(factorValues2(vtm, na.omit(as.vector(unique(vtm[]))), att = 2)) ## 'species', 'Species', 'VALUE'
   vtmCols <- colors[match(vtmTypes, names(colors))]
   whMixed <- which(vtmTypes == "Mixed")
 
   vtmTypes <- equivalentName(vtmTypes, sppEquiv, "EN_generic_short")
   vtmTypes[whMixed] <- "Mixed"
   names(vtmCols) <- vtmTypes
-  facLevels$Species <- vtmTypes #nolint
+  facLevels$Species <- vtmTypes
 
   ## plot initial types bar chart
-  facVals <- factorValues2(vtm, vtm[], att = 2, na.rm = TRUE) ## 'species', 'Species', 'VALUE'
+  facVals <- factorValues2(vtm, as.vector(vtm[]), att = 2, na.rm = TRUE) ## 'species', 'Species', 'VALUE'
   df <- data.table(species = as.character(facVals), stringsAsFactors = FALSE)
   df <- df[!is.na(df$species)]
 
@@ -90,16 +97,17 @@ plotVTM <- function(speciesStack = NULL, vtm = NULL, vegLeadingProportion = 0.8,
 
     df$species <- speciesEN
 
-    if (hasMixed)
+    if (hasMixed) {
       df[whMixed, species := mixedString]
+    }
 
     df <- colDT[df, on = "species"] # merge color and species
   } else {
     stop("Species names of 'colors' must match those in 'speciesStack'.")
   }
 
-  # Needs to be factor so ggplot2 knows that there may be missing levels
-  df$species <- factor(df$species, levels = colDT$species, ordered = FALSE)
+  ## Needs to be factor so ggplot2 knows that there may be missing levels
+  df$species <- factor(df$species, levels = unique(colDT$species), ordered = FALSE)
 
   cols2 <- colDT$cols
   names(cols2) <- colDT$species
@@ -109,69 +117,201 @@ plotVTM <- function(speciesStack = NULL, vtm = NULL, vegLeadingProportion = 0.8,
     guides(fill = guide_legend(reverse = TRUE)) +
     scale_fill_manual(values = cols2, drop = FALSE) +
     geom_bar(position = "stack") +
-    theme(legend.text = element_text(size = 6), legend.title = element_blank(),
-          axis.text = element_text(size = 6))
+    theme(
+      legend.text = element_text(size = 6),
+      legend.title = element_blank(),
+      axis.text = element_text(size = 6)
+    ) +
+    ggtitle(title)
 
-  Plot(initialLeadingPlot, title = title)
+  # Plot(initialLeadingPlot, title = title) ## TODO: use Plots (#87)
 
-  ## plot inital types raster
+  ## plot initial types raster
   levels(vtm) <- facLevels
-  setColors(vtm, length(vtmTypes)) <- vtmCols ## setColors for factors must have an
-                                              ## entry for each row in raster::levels
+  vtm <- Colors(vtm, vtmCols, n = length(vtmTypes))
 
-  Plot(vtm, title = title)
+  cols2 <- colDT$cols
+  names(cols2) <- colDT$speciesOrig
+
+  labs <- colDT$species
+  names(labs) <- colDT$speciesOrig
+
+  vtmPlot <- if (is(vtm, "RasterLayer")) {
+    ggplot() + geom_raster(data = vtm)
+  } else {
+    ggplot() + geom_spatraster(data = vtm)
+  }
+  vtmPlot <- vtmPlot +
+    scale_fill_manual(values = cols2, labels = labs, na.value = "grey80") +
+    theme(
+      legend.text = element_text(size = 6),
+      legend.title = element_blank(),
+      axis.text = element_text(size = 6)
+    ) +
+    ggtitle(title)
+
+  ggpubr::ggarrange(initialLeadingPlot, vtmPlot)
+  # Plot(vtmPlot, title = title) ## TODO: use Plots (#87)
 }
 
-#' Create species colour vector from a \code{sppEquiv} table
+#' Helper for setting Raster or `SpatRaster` colors
+#'
+#' This is a wrapper to help with migration to \pkg{terra}.
+#' Currently can only be used for a single layer `SpatRaster` or a `RasterLayer`.
+#'
+#' @param ras A `Raster*` or `SpatRaster` class object.
+#'
+#' @param cols a character vector of colours. See examples.
+#'   Can also be a `data.frame`, see [terra::coltab].
+#'
+#' @param n A numeric scalar giving the number of colours to create.
+#'   Passed to `quickPlot::setColors(ras, n = n) <- `.
+#'   If missing, then `n` will be `length(cols)`.
+#'
+#' @examples
+#' \donttest{
+#' cols <- colorRampPalette(c("blue", "red"))(12)
+#' ras <- terra::rast(matrix(1:100, 10, 10))
+#' ras <- Colors(ras, cols)
+#' terra::plot(ras)
+#'
+#' ras <- raster::raster(matrix(1:100, 10, 10))
+#' ras <- Colors(ras, cols)
+#' raster::plot(ras)
+#' }
+#'
+#' @aliases Colours
+#' @export
+Colors <- function(ras, cols, n = NULL) {
+  if (is(ras, "SpatRaster")) {
+    theSeq <- round(minFn(ras)):round(maxFn(ras))
+    if (!is(cols, "data.frame")) {
+      if (length(cols) < length(theSeq)) {
+        message("not enough colours, interpolating")
+        cols <- colorRampPalette(cols)(length(theSeq) + 1)
+      }
+    }
+    coltab(ras, layer = 1) <- cols
+  } else {
+    if (is.null(n)) {
+      n <- length(cols)
+    }
+    setColors(ras, n = n) <- cols
+  }
+
+  ras
+}
+
+#' Create species colour vector from a `sppEquiv` table
 #'
 #' @template sppEquiv
 #'
 #' @template sppEquivCol
 #' @param newVals An optional character vector of extra names to use, e.g., "Mixed".
 #' @param palette An \pkg{RColorBrewer} palette, e.g., "Accent".
-#'     Can get \pkg{RColorBrewer} palette names from \code{rownames(RColorBrewer::brewer.pal.info)}.
+#'     Can get \pkg{RColorBrewer} palette names from `rownames(RColorBrewer::brewer.pal.info)`.
 #'
 #' @return A named vector of colour codes, where the names are the species names
-#' plus any extra names passed with \code{newVals}.
+#' plus any extra names passed with `newVals`.
 #'
+#' @aliases sppColours
 #' @export
-#' @importFrom RColorBrewer brewer.pal brewer.pal.info
-#' @importFrom stats na.omit
-sppColors <- function(sppEquiv, sppEquivCol, newVals = NULL, palette) {
-  sppColorNames <- c(na.omit(unique(sppEquiv[[sppEquivCol]])), newVals)
+sppColors <- function(sppEquiv, sppEquivCol, newVals = NULL, palette = "Accent") {
+  standardizedColors <- FALSE
+  #test if standardized plotting is an option - if so, override palette
+  if (!is.null(sppEquiv$colorHex)) {
+    if (nrow(sppEquiv[colorHex == "",]) == 0 &
+        !any(is.na(sppEquiv$colorHex)) &
+        c(is.null(newVals) | length(newVals) < 2) &
+        length(unique(sppEquiv[[sppEquivCol]] <= length(unique(sppEquiv$colorHex))))) {
+      standardizedColors <- TRUE
+    }
+  }
 
-  sppColors <- NULL
-  sppColors <- if (is.character(palette))
-    if (palette %in% rownames(RColorBrewer::brewer.pal.info)) {
-      colorPalette <- colorRampPalette(colors = RColorBrewer::brewer.pal(n = 7, name = palette))
-      colorPalette(length(sppColorNames))
+  if (standardizedColors) {
+    sppColors <- sppEquiv$colorHex
+    names(sppColors) <- sppEquiv[[sppEquivCol]]
+    if (length(newVals == 1)) {
+      mediumGray <- "#AAA7AD"
+      names(mediumGray) <- newVals
+      sppColors <- c(sppColors, mediumGray)
+    }
+    #unique strips names...so use duplicated
+    #strip out the duplicated names - either subspecies or genus-level spp (e.g. Popu_spp)
+    sppColors <- sppColors[!duplicated(names(sppColors))]
+  } else {
+    sppColorNames <- c(na.omit(unique(sppEquiv[[sppEquivCol]])), newVals)
+
+    sppColors <- NULL
+    sppColors <- if (is.character(palette)) {
+      if (palette %in% rownames(RColorBrewer::brewer.pal.info)) {
+        colorPalette <- colorRampPalette(colors = RColorBrewer::brewer.pal(n = 7, name = palette))
+        colorPalette(length(sppColorNames))
+      }
     }
 
-  if (is.null(sppColors))
-    stop("Currently palette must be one of the RColorBrewer::brewer.pal names")
+    if (is.null(sppColors)) {
+      stop("Currently palette must be one of the RColorBrewer::brewer.pal names")
+    }
 
-  names(sppColors) <- sppColorNames
+    names(sppColors) <- sppColorNames
+  }
   sppColors
 }
 
-#' @importFrom ggplot2 ggplot scale_fill_distiller theme labs stat unit
-#' @importFrom ggspatial layer_spatial annotation_north_arrow north_arrow_minimal
-#' @importFrom ggpubr theme_pubr
 plotFunction <- function(ras, studyArea, limits = NULL) {
-  if (is.null(limits))
-    limits <- range(getValues(ras), na.rm = TRUE)
+  .requireNamespace("ggpubr", stopOnFALSE = TRUE)
+
+  if (is.null(limits)) {
+    limits <- range(as.vector(ras[]), na.rm = TRUE)
+  }
   ggplot() +
     layer_spatial(ras, aes(fill = stat(band1))) +
     layer_spatial(data = studyArea, fill = "transparent", colour = "black") +
-    annotation_north_arrow(style = north_arrow_minimal,
-                           height = unit(1, "cm"), width = unit(1, "cm"),
-                           location = "tr", which_north = "true") +
-    theme_pubr(legend = "bottom") +
-    theme(plot.margin = unit(c(0,0,0,0), units = "mm")) +
-    scale_fill_distiller(palette = "Greys", na.value = "transparent",
-                         direction = 1,
-                         breaks = seq(limits[1], limits[2], length.out = 6),
-                         limits = limits) +
-    labs(x = "longitude", y = "latitude", fill = "Cover",
-         title = sub("\\.|_", " ", names(ras)))
+    annotation_north_arrow(
+      style = north_arrow_minimal,
+      height = unit(1, "cm"),
+      width = unit(1, "cm"),
+      location = "tr",
+      which_north = "true"
+    ) +
+    ggpubr::theme_pubr(legend = "bottom") +
+    theme(plot.margin = unit(c(0, 0, 0, 0), units = "mm")) +
+    scale_fill_distiller(
+      palette = "Greys",
+      na.value = "transparent",
+      direction = 1,
+      breaks = seq(limits[1], limits[2], length.out = 6),
+      limits = limits
+    ) +
+    labs(x = "longitude", y = "latitude", fill = "Cover", title = sub("\\.|_", " ", names(ras)))
+}
+
+#' Plot raster objects using ggplot
+#'
+#' @param x A `SpatRaster` object
+#' @param title character, the plot title
+#' @param subtitle character, the plot subtitle
+#'
+#' @returns ggplot object
+#'
+#' @export
+plot_raster <- function(x, title = NULL, subtitle = NULL) {
+  if (!inherits(x, "SpatRaster")) {
+    x <- rast(x)
+  }
+
+  gg_raster <- ggplot() +
+    geom_spatraster(data = x) +
+    scale_fill_viridis(na.value = "transparent") +
+    theme_bw()
+
+  if (!is.null(title)) {
+    gg_raster <- gg_raster + ggtitle(title)
+  }
+  if (!is.null(subtitle)) {
+    gg_raster <- gg_raster + labs(subtitle = subtitle)
+  }
+
+  gg_raster # return ggplot object
 }
